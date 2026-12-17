@@ -84,3 +84,67 @@ window.bootApp = async () => {
   window.checkBalance();
 };
 window.bootApp();
+
+window.resizeImg = (file) => new Promise(res => {
+  const img = new Image();
+  img.onload = () => {
+    let w = img.width, h = img.height, max = 800;
+    if (w > max || h > max) { if (w > h) { h = Math.round(h * max / w); w = max; } else { w = Math.round(w * max / h); h = max; } }
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').drawImage(img, 0, 0, w, h); res(c.toDataURL('image/jpeg', 0.82));
+  };
+  img.src = URL.createObjectURL(file);
+});
+
+window.getPrivImg = async (p) => 'data:image/jpeg;base64,' + (await window.fetchMeta(p)).content.replace(/\n/g, '');
+
+window.downloadPrivatePhoto = async (p) => {
+  setStatus('Скачивание фото...', false);
+  try { const a = document.createElement('a'); a.href = await window.getPrivImg(p); a.download = p.split('/').pop(); a.click(); setStatus('Фото скачано!', false); }
+  catch (e) { setStatus('Ошибка скачивания', true); }
+};
+
+window.addChar = async () => {
+  const name = document.getElementById('cName').value.trim(), base = document.getElementById('cBase').value.trim();
+  if (!name) return alert('Введите имя');
+  window.db.characters.push({ id: Date.now(), name, base, photos: [] });
+  document.getElementById('cName').value = ''; document.getElementById('cBase').value = '';
+  await window.saveDB();
+};
+
+window.batchUploadPhotos = async () => {
+  const cid = document.getElementById('uploadCharSel').value, files = document.getElementById('cFiles').files;
+  if (!cid || !files.length) return alert('Выберите героя и фото');
+  const ch = window.db.characters.find(c => c.id == cid), safe = ch.name.replace(/[^a-zA-Z0-9]/g, '') || 'Hero';
+  for (let i = 0; i < files.length; i++) {
+    setStatus(`Фото ${i + 1}/${files.length}: анализ...`, false);
+    try {
+      const dataUrl = await window.resizeImg(files[i]);
+      const aiTxt = await window.callAI([{ role: 'user', content: [
+        { type: 'text', text: 'Analyze person. Reply STRICTLY JSON without markdown: {"age":number,"permanent":"English permanent facial features","desc":"English clothes and condition"}' },
+        { type: 'image_url', image_url: { url: dataUrl } }
+      ]}]);
+      const info = JSON.parse(aiTxt.replace(/```json|```/g, '').trim());
+      if (!ch.base && info.permanent) ch.base = info.permanent;
+      const age = info.age || 30, fName = `images/${safe}_age${age}_${Date.now().toString().slice(-4)}_${i + 1}.jpg`;
+      const up = await (await fetch(window.DATA_BASE + fName, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'img', content: dataUrl.split(',')[1] }) })).json();
+      if (up.content) ch.photos.push({ age, desc: info.desc, file: fName });
+    } catch (e) { setStatus(`Сбой фото ${i + 1}: ${e.message}`, true); }
+  }
+  document.getElementById('cFiles').value = ''; await window.saveDB();
+};
+
+window.renderAll = () => {
+  const cList = document.getElementById('charList'), uSel = document.getElementById('uploadCharSel');
+  if (cList && uSel) {
+    cList.innerHTML = ''; uSel.innerHTML = '<option value="">-- Выберите героя --</option>';
+    window.db.characters.forEach(c => {
+      uSel.innerHTML += `<option value="${c.id}">${c.name} (${c.photos.length})</option>`;
+      const imgs = c.photos.map(p => `<div class="g-item"><img data-file="${p.file}"><div>~${p.age}л</div></div>`).join('');
+      cList.innerHTML += `<div class="card"><b>${c.name}</b> (${c.photos.length} фото)<br><small>${c.base || 'Черты заполнятся с фото'}</small><div class="gallery">${imgs}</div></div>`;
+    });
+    document.querySelectorAll('img[data-file]').forEach(async img => { try { img.src = await window.getPrivImg(img.getAttribute('data-file')); } catch (e) {} });
+  }
+  if (window.renderBooksAndScenes) window.renderBooksAndScenes();
+};
+window.renderAll();
