@@ -31,6 +31,37 @@ async function fetchFileMeta(path) {
   return await res.json();
 }
 
+async function checkBalance() {
+  const token = localStorage.getItem('ai_token');
+  if (!token) return setStatus('Баланс: проверьте галочку API в кабинете VseGPT', true);
+  
+  try {
+    const res = await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL2JhbGFuY2U='), {
+      method: 'GET',
+      headers: {
+        'Authorization': 'Bearer ' + token
+      }
+    });
+    if (!res.ok) throw new Error('Ошибка API');
+    
+    const data = await res.json();
+    const credits = (data.data.credits).toFixed(2);
+    let balBar = document.getElementById('balBar');
+    if (!balBar) {
+      balBar = document.createElement('div');
+      balBar.id = 'balBar';
+      balBar.style.fontSize = '12px';
+      balBar.style.color = '#90caf9';
+      balBar.style.textAlign = 'center';
+      balBar.style.marginBottom = '4px';
+      document.getElementById('status').insertAdjacentElement('beforebegin', balBar);
+    }
+    balBar.textContent = `Баланс VseGPT: ${credits} кр.`;
+  } catch (e) {
+    setStatus('Баланс: проверьте галочку API в кабинете VseGPT', true);
+  }
+}
+
 async function loadDB() {
   document.getElementById('ghToken').value = localStorage.getItem('gh_token') || '';
   document.getElementById('aiToken').value = localStorage.getItem('ai_token') || '';
@@ -46,6 +77,7 @@ async function loadDB() {
     buildToc();
     renderAll();
     setStatus('База синхронизирована', false);
+    checkBalance();
   } catch (e) { setStatus('Проверьте ключи во вкладке "Ключ"', true); }
 }
 
@@ -79,6 +111,7 @@ async function saveCfg() {
   } catch (e) {}
   db.settings.style_anchor = document.getElementById('ghAnchor').value.trim();
   await saveDB();
+  checkBalance();
 }
 
 async function callAI(messages) {
@@ -185,7 +218,7 @@ function buildToc() {
   let pos = 0;
   lines.forEach(line => {
     const tr = line.trim();
-    if (tr.length > 0 && tr.length < 70 && (/^(глава|часть|пролог|эпилог|акт|сцена|\d+[\.\)])/i.test(tr) || tr === tr.toUpperCase())) {
+    if (tr.length > 0 && tr.length < 70 && !(/\.{3,}/.test(tr) || /\d+$/.test(tr)) && (/^(глава|часть|пролог|эпилог|акт|сцена|\d+[\.\)])/i.test(tr) || tr === tr.toUpperCase())) {
       tocItems.push({ title: tr, pos: pos });
     }
     pos += line.length + 1;
@@ -293,48 +326,3 @@ async function readDocFile(input) {
   if (!file) return;
   try {
     document.getElementById('fullStory').value = file.name.endsWith('.docx') ? await extractDocxText(await file.arrayBuffer()) : await file.text();
-    buildToc();
-    setStatus('Файл прочитан! Нажмите "Сохранить общий сюжет"', false);
-  } catch (e) { setStatus('Ошибка чтения файла', true); }
-}
-
-async function saveFullStory() { db.full_story = document.getElementById('fullStory').value; buildToc(); await saveDB(); }
-
-function renderAll() {
-  const cList = document.getElementById('charList'), uSel = document.getElementById('uploadCharSel');
-  cList.innerHTML = ''; uSel.innerHTML = '<option value="">-- Выберите героя --</option>';
-  db.characters.forEach(c => {
-    uSel.innerHTML += `<option value="${c.id}">${c.name} (${c.photos.length} фото)</option>`;
-    const imgs = c.photos.map(p => `<div class="g-item"><img src="${p.url}"><div>~${p.age} лет</div></div>`).join('');
-    cList.innerHTML += `<div class="card"><b>${c.name}</b> (${c.photos.length} фото)<br><small>${c.base || 'Черты заполнятся при загрузке фото'}</small><div class="gallery">${imgs}</div></div>`;
-  });
-  const sList = document.getElementById('sceneList'), selScene = document.getElementById('selScene');
-  sList.innerHTML = ''; selScene.innerHTML = '<option value="">-- Выберите сцену --</option>';
-  db.timeline.forEach((s, idx) => {
-    sList.innerHTML += `<div class="card"><b>${s.title}</b><br><small>${s.prompt || s.action}</small></div>`;
-    selScene.innerHTML += `<option value="${idx}">${s.title}</option>`;
-  });
-}
-
-function buildPrompt() {
-  const idx = document.getElementById('selScene').value;
-  const linksDiv = document.getElementById('photoLinks');
-  linksDiv.innerHTML = '';
-  if (idx === '') return;
-  const s = db.timeline[idx];
-  const anchor = db.settings.style_anchor ? ', ' + db.settings.style_anchor : '';
-  document.getElementById('outPrompt').value = (s.prompt || s.action || '') + anchor;
-  if (s.refs && s.refs.length) {
-    s.refs.forEach((r, i) => {
-      if (r.photoUrl) linksDiv.innerHTML += `<div class="card"><b>${r.charName}</b> (~${r.age} лет):<br><input id="ref_${i}" value="${r.photoUrl}" readonly><button onclick="copyText('ref_${i}')">Скопировать ссылку</button></div>`;
-    });
-  }
-}
-
-function copyText(id) {
-  const el = document.getElementById(id);
-  el.select(); navigator.clipboard.writeText(el.value);
-  setStatus('Скопировано в буфер!', false);
-}
-
-loadDB();
