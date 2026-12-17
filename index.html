@@ -41,13 +41,13 @@
 
 <div id="chars" class="panel">
   <div class="card">
-    <span class="lbl">1. Создать нового героя:</span>
-    <input id="cName" placeholder="Имя (напр. Николай)">
-    <textarea id="cBase" rows="2" placeholder="Неизменные черты (напр. шрам на брови, серые глаза)"></textarea>
+    <span class="lbl">1. Создать героя (черты ИИ заполнит сам с фото):</span>
+    <input id="cName" placeholder="Имя героя (напр. Николай)">
+    <textarea id="cBase" rows="2" placeholder="Базовые черты (необязательно — ИИ допишет сам)"></textarea>
     <button onclick="addChar()">Создать карточку героя</button>
   </div>
   <div class="card">
-    <span class="lbl">2. Пакетная загрузка фото (выберите сразу до 50 штук):</span>
+    <span class="lbl">2. Пакетная загрузка фото (до 50 штук за раз):</span>
     <select id="uploadCharSel"></select>
     <input type="file" id="cFiles" accept="image/*" multiple>
     <button class="orange" onclick="batchUploadPhotos()">Загрузить и разобрать через ИИ</button>
@@ -69,12 +69,23 @@
 <div id="cfg" class="panel">
   <div class="card">
     <span class="lbl">Токен GitHub (github_pat_...):</span>
-    <input id="ghToken" type="password" placeholder="github_pat_...">
+    <input id="ghToken" type="password">
     <span class="lbl">API-ключ VseGPT (sk-or-vv-...):</span>
-    <input id="aiToken" type="password" placeholder="sk-or-vv-...">
+    <input id="aiToken" type="password">
     <span class="lbl">Базовый стиль (хвост промта):</span>
     <textarea id="ghAnchor" rows="2"></textarea>
     <button class="green" onclick="saveCfg()">Сохранить настройки</button>
+  </div>
+  <div class="card">
+    <span class="lbl">Самообновление программы (без захода на GitHub):</span>
+    <select id="updTarget">
+      <option value="app.js">Обновить логику (app.js)</option>
+      <option value="index.html">Обновить интерфейс (index.html)</option>
+    </select>
+    <textarea id="updPrompt" rows="3" placeholder="Опишите текстом, что изменить в программе (ИИ сам перепишет код) или вставьте готовый код ниже..."></textarea>
+    <button class="orange" onclick="aiSelfUpdate()">Улучшить через ИИ и залить в GitHub</button>
+    <textarea id="updRawCode" rows="3" placeholder="Или вставьте сюда готовый полный код файла..."></textarea>
+    <button onclick="pushSelfUpdate()">Залить готовый код в GitHub</button>
   </div>
 </div>
 <script src="app.js"></script>
