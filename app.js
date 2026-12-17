@@ -1,5 +1,7 @@
-const API_BASE = atob('aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbS9yZXBvcy9jaXR5ZWxmL1N0b3J5X2J1aWxkZXIvY29udGVudHMv');
+const CODE_BASE = atob('aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbS9yZXBvcy9jaXR5ZWxmL1N0b3J5X2J1aWxkZXIvY29udGVudHMv');
+const DATA_BASE = atob('aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbS9yZXBvcy9jaXR5ZWxmL1N0b3J5X2RhdGEvY29udGVudHMv');
 const AI_URL = atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL2NoYXQvY29tcGxldGlvbnM=');
+const BAL_URL = atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL2JhbGFuY2U=');
 let db = { characters: [], timeline: [], full_story: "", settings: { style_anchor: "" } };
 let dbSha = '';
 let tocItems = [];
@@ -25,41 +27,30 @@ function getHeaders() {
   };
 }
 
-async function fetchFileMeta(path) {
-  const res = await fetch(API_BASE + path + '?t=' + Date.now(), { headers: getHeaders() });
+async function fetchMeta(base, path) {
+  const res = await fetch(base + path + '?t=' + Date.now(), { headers: getHeaders() });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   return await res.json();
 }
 
 async function checkBalance() {
-  const token = localStorage.getItem('ai_token');
-  if (!token) return setStatus('Баланс: проверьте галочку API в кабинете VseGPT', true);
-  
-  try {
-    const res = await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL2JhbGFuY2U='), {
-      method: 'GET',
-      headers: {
-        'Authorization': 'Bearer ' + token
-      }
-    });
-    if (!res.ok) throw new Error('Ошибка API');
-    
-    const data = await res.json();
-    const credits = (data.data.credits).toFixed(2);
-    let balBar = document.getElementById('balBar');
-    if (!balBar) {
-      balBar = document.createElement('div');
-      balBar.id = 'balBar';
-      balBar.style.fontSize = '12px';
-      balBar.style.color = '#90caf9';
-      balBar.style.textAlign = 'center';
-      balBar.style.marginBottom = '4px';
-      document.getElementById('status').insertAdjacentElement('beforebegin', balBar);
-    }
-    balBar.textContent = `Баланс VseGPT: ${credits} кр.`;
-  } catch (e) {
-    setStatus('Баланс: проверьте галочку API в кабинете VseGPT', true);
+  let bar = document.getElementById('balBar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'balBar';
+    bar.style.cssText = 'font-size:12px;color:#90caf9;text-align:center;margin-bottom:4px;';
+    const st = document.getElementById('status');
+    st.parentNode.insertBefore(bar, st);
   }
+  const key = localStorage.getItem('ai_token') || '';
+  if (!key) { bar.textContent = ''; return; }
+  try {
+    const res = await fetch(BAL_URL, { headers: { 'Authorization': 'Bearer ' + key } });
+    const d = await res.json();
+    if (d && d.data && d.data.credits !== undefined) {
+      bar.textContent = 'Баланс VseGPT: ' + Number(d.data.credits).toFixed(2) + ' кр.';
+    } else { bar.textContent = 'Баланс: проверьте доступ API в кабинете VseGPT'; }
+  } catch (e) { bar.textContent = 'Баланс: не удалось получить'; }
 }
 
 async function loadDB() {
@@ -67,34 +58,39 @@ async function loadDB() {
   document.getElementById('aiToken').value = localStorage.getItem('ai_token') || '';
   document.getElementById('aiModel').value = localStorage.getItem('ai_model') || 'openai/gpt-4o-mini';
   try {
-    const data = await fetchFileMeta('database.json');
+    const data = await fetchMeta(DATA_BASE, 'database.json');
     dbSha = data.sha;
-    db = JSON.parse(decodeURIComponent(escape(atob(data.content))));
-    if (!db.full_story) db.full_story = "";
-    db.characters.forEach(c => { if (!c.photos) c.photos = c.photo ? [{ url: c.photo, age: 0, desc: c.base }] : []; });
+    const raw = JSON.parse(decodeURIComponent(escape(atob(data.content))));
+    db = {
+      characters: raw.characters || [],
+      timeline: raw.timeline || [],
+      full_story: raw.full_story || "",
+      settings: raw.settings || { style_anchor: "" }
+    };
+    db.characters.forEach(c => { if (!c.photos) c.photos = []; });
     document.getElementById('ghAnchor').value = db.settings.style_anchor || '';
     document.getElementById('fullStory').value = db.full_story;
     buildToc();
     renderAll();
-    setStatus('База синхронизирована', false);
-    checkBalance();
-  } catch (e) { setStatus('Проверьте ключи во вкладке "Ключ"', true); }
+    setStatus('Закрытая база синхронизирована', false);
+  } catch (e) { setStatus('Проверьте токен и доступ к Story_data', true); }
+  checkBalance();
 }
 
 async function saveDB() {
-  setStatus('Сохранение в GitHub...', false);
+  setStatus('Сохранение в закрытый сейф...', false);
   try {
-    if (!dbSha) { const meta = await fetchFileMeta('database.json'); dbSha = meta.sha; }
+    if (!dbSha) { const meta = await fetchMeta(DATA_BASE, 'database.json'); dbSha = meta.sha; }
     const content = btoa(unescape(encodeURIComponent(JSON.stringify(db, null, 2))));
-    const res = await fetch(API_BASE + 'database.json', {
+    const res = await fetch(DATA_BASE + 'database.json', {
       method: 'PUT', headers: getHeaders(),
-      body: JSON.stringify({ message: 'update db', content: content, sha: dbSha })
+      body: JSON.stringify({ message: 'update private db', content: content, sha: dbSha })
     });
     const data = await res.json();
     if (data.content) {
       dbSha = data.content.sha;
       renderAll();
-      setStatus('Сохранено в репозиторий!', false);
+      setStatus('Сохранено в закрытый репозиторий!', false);
     } else { setStatus('Ошибка GitHub: ' + (data.message || ''), true); }
   } catch (e) { setStatus('Ошибка сети или токена', true); }
 }
@@ -104,7 +100,7 @@ async function saveCfg() {
   localStorage.setItem('ai_token', document.getElementById('aiToken').value.trim());
   localStorage.setItem('ai_model', document.getElementById('aiModel').value.trim() || 'openai/gpt-4o-mini');
   try {
-    const meta = await fetchFileMeta('database.json');
+    const meta = await fetchMeta(DATA_BASE, 'database.json');
     dbSha = meta.sha;
     const cur = JSON.parse(decodeURIComponent(escape(atob(meta.content))));
     if (cur.characters) db = cur;
@@ -113,7 +109,6 @@ async function saveCfg() {
   await saveDB();
   checkBalance();
 }
-
 async function callAI(messages) {
   const key = localStorage.getItem('ai_token') || '';
   const model = localStorage.getItem('ai_model') || 'openai/gpt-4o-mini';
@@ -124,6 +119,7 @@ async function callAI(messages) {
     body: JSON.stringify({ model: model, messages: messages, temperature: 0.2 })
   });
   const data = await res.json();
+  checkBalance();
   if (!data.choices) throw new Error(data.error ? data.error.message : 'Ошибка AI');
   return data.choices[0].message.content;
 }
@@ -146,6 +142,7 @@ function resizeImage(file) {
     img.src = URL.createObjectURL(file);
   });
 }
+
 async function batchUploadPhotos() {
   const charId = document.getElementById('uploadCharSel').value;
   const files = document.getElementById('cFiles').files;
@@ -168,12 +165,12 @@ async function batchUploadPhotos() {
       if (!ch.base && info.permanent) ch.base = info.permanent;
       const age = info.age || 30;
       const fName = `images/${safeName}_age${age}_${Date.now().toString().slice(-4)}_${i + 1}.jpg`;
-      const res = await fetch(API_BASE + fName, {
+      const res = await fetch(DATA_BASE + fName, {
         method: 'PUT', headers: getHeaders(),
-        body: JSON.stringify({ message: 'add char photo', content: dataUrl.split(',')[1] })
+        body: JSON.stringify({ message: 'add private photo', content: dataUrl.split(',')[1] })
       });
       const up = await res.json();
-      if (up.content) ch.photos.push({ url: up.content.download_url, age: age, desc: info.desc, file: fName });
+      if (up.content) ch.photos.push({ age: age, desc: info.desc, file: fName });
     } catch (e) { setStatus(`Сбой на фото ${i + 1}: ${e.message}`, true); }
   }
   document.getElementById('cFiles').value = '';
@@ -196,8 +193,8 @@ async function aiAnalyzeFragment() {
   if (!sel) return alert('Сначала выделите фрагмент текста в окне сюжета!');
   setStatus('ИИ разбирает сцену и подбирает фото...', false);
   try {
-    const charsInfo = db.characters.map(c => ({ id: c.id, name: c.name, base: c.base, photos: c.photos.map((p, idx) => ({ idx, age: p.age, desc: p.desc })) }));
-    const prompt = `Story fragment:\n"${sel}"\n\nAvailable characters DB:\n${JSON.stringify(charsInfo)}\n\nTask: Identify characters in fragment, their exact age/state in this scene, pick best matching photo idx for each, and write a vivid English video generation prompt combining permanent traits, current state, action and environment. Reply STRICTLY in JSON without markdown:\n{"title":"short Russian title","prompt":"English video prompt","refs":[{"charName":"name","age":number,"photoUrl":"exact url from DB"}]}`;
+    const charsInfo = db.characters.map(c => ({ id: c.id, name: c.name, base: c.base, photos: c.photos.map((p, idx) => ({ idx, age: p.age, desc: p.desc, file: p.file })) }));
+    const prompt = `Story fragment:\n"${sel}"\n\nAvailable characters DB:\n${JSON.stringify(charsInfo)}\n\nTask: Identify characters in fragment, their exact age/state in this scene, pick best matching photo file for each, and write a vivid English video generation prompt combining permanent traits, current state, action and environment. Reply STRICTLY in JSON without markdown:\n{"title":"short Russian title","prompt":"English video prompt","refs":[{"charName":"name","age":number,"file":"exact file path from DB"}]}`;
     const resTxt = await callAI([{ role: 'user', content: prompt }]);
     const parsed = JSON.parse(resTxt.replace(/```json|```/g, '').trim());
     db.timeline.push({ id: Date.now(), title: parsed.title || 'Сцена', prompt: parsed.prompt, refs: parsed.refs || [] });
@@ -218,27 +215,32 @@ function buildToc() {
   let pos = 0;
   lines.forEach(line => {
     const tr = line.trim();
-    if (tr.length > 0 && tr.length < 70 && !(/\.{3,}/.test(tr) || /\d+$/.test(tr)) && (/^(глава|часть|пролог|эпилог|акт|сцена|\d+[\.\)])/i.test(tr) || tr === tr.toUpperCase())) {
+    const isPrintedToc = /\.{3,}/.test(tr) || /\d+$/.test(tr);
+    if (!isPrintedToc && tr.length > 0 && tr.length < 75 && (/^(глава|часть|пролог|эпилог|акт|сцена|\d+[\.\)])/i.test(tr) || (tr.length > 3 && tr === tr.toUpperCase()))) {
       tocItems.push({ title: tr, pos: pos });
     }
     pos += line.length + 1;
   });
   if (tocItems.length < 2) {
     tocItems = [];
-    for (let i = 0; i < txt.length; i += 1500) {
-      const preview = txt.slice(i, i + 60).replace(/\s+/g, ' ').trim();
-      tocItems.push({ title: `Блок ${Math.floor(i / 1500) + 1}: ${preview}...`, pos: i });
+    for (let i = 0; i < txt.length; i += 2000) {
+      const preview = txt.slice(i, i + 55).replace(/\s+/g, ' ').trim();
+      tocItems.push({ title: `Блок ${Math.floor(i / 2000) + 1}: ${preview}...`, pos: i });
     }
   }
   tocItems.forEach((item, idx) => { sel.innerHTML += `<option value="${idx}">${item.title}</option>`; });
 }
-function selectParagraphAt(pos) {
+function selectParagraphAt(pos, count = 1) {
   const ta = document.getElementById('fullStory');
   const txt = ta.value;
   let start = txt.lastIndexOf('\n', pos);
   start = start === -1 ? 0 : start + 1;
-  let end = txt.indexOf('\n', pos);
-  if (end === -1) end = txt.length;
+  let end = pos;
+  for (let i = 0; i < count; i++) {
+    const next = txt.indexOf('\n', end + 1);
+    if (next === -1) { end = txt.length; break; }
+    end = next;
+  }
   ta.focus();
   ta.setSelectionRange(start, end);
   ta.scrollTop = ta.scrollHeight * (start / Math.max(1, txt.length)) - 60;
@@ -246,7 +248,7 @@ function selectParagraphAt(pos) {
 
 function jumpToToc() {
   const idx = document.getElementById('tocSelect').value;
-  if (idx !== '') selectParagraphAt(tocItems[idx].pos);
+  if (idx !== '') selectParagraphAt(tocItems[idx].pos, 3);
 }
 
 function findInStory() {
@@ -257,15 +259,32 @@ function findInStory() {
   let found = txt.indexOf(q, ta.selectionEnd);
   if (found === -1) found = txt.indexOf(q, 0);
   if (found === -1) return setStatus('Совпадений не найдено', true);
-  selectParagraphAt(found);
+  selectParagraphAt(found, 1);
   setStatus('Найдено и выделено!', false);
+}
+
+async function getPrivateDataUrl(filePath) {
+  const meta = await fetchMeta(DATA_BASE, filePath);
+  return 'data:image/jpeg;base64,' + meta.content.replace(/\n/g, '');
+}
+
+async function downloadPrivatePhoto(filePath) {
+  setStatus('Скачивание фото из сейфа...', false);
+  try {
+    const url = await getPrivateDataUrl(filePath);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filePath.split('/').pop();
+    a.click();
+    setStatus('Фото сохранено в загрузки телефона!', false);
+  } catch (e) { setStatus('Ошибка скачивания фото', true); }
 }
 
 async function updateRepoFile(path, newText) {
   setStatus(`Обновление ${path} в GitHub...`, false);
-  const meta = await fetchFileMeta(path);
+  const meta = await fetchMeta(CODE_BASE, path);
   const content = btoa(unescape(encodeURIComponent(newText)));
-  const res = await fetch(API_BASE + path, {
+  const res = await fetch(CODE_BASE + path, {
     method: 'PUT', headers: getHeaders(),
     body: JSON.stringify({ message: 'self-update ' + path, content: content, sha: meta.sha })
   });
@@ -287,7 +306,7 @@ async function aiSelfUpdate() {
   if (!task) return alert('Опишите, что нужно изменить');
   try {
     setStatus(`Читаю текущий ${path}...`, false);
-    const meta = await fetchFileMeta(path);
+    const meta = await fetchMeta(CODE_BASE, path);
     const oldCode = decodeURIComponent(escape(atob(meta.content)));
     setStatus('ИИ переписывает код программы...', false);
     const resTxt = await callAI([{ role: 'user', content: `You are a senior JS/HTML developer. Modify this ${path} file according to user request: "${task}". Return ONLY the complete valid updated file code without markdown blocks or explanations.\n\nCurrent code:\n${oldCode}` }]);
@@ -326,3 +345,56 @@ async function readDocFile(input) {
   if (!file) return;
   try {
     document.getElementById('fullStory').value = file.name.endsWith('.docx') ? await extractDocxText(await file.arrayBuffer()) : await file.text();
+    buildToc();
+    setStatus('Файл прочитан! Нажмите "Сохранить общий сюжет"', false);
+  } catch (e) { setStatus('Ошибка чтения файла', true); }
+}
+
+async function saveFullStory() { db.full_story = document.getElementById('fullStory').value; buildToc(); await saveDB(); }
+
+function renderAll() {
+  const cList = document.getElementById('charList'), uSel = document.getElementById('uploadCharSel');
+  cList.innerHTML = ''; uSel.innerHTML = '<option value="">-- Выберите героя --</option>';
+  db.characters.forEach(c => {
+    uSel.innerHTML += `<option value="${c.id}">${c.name} (${c.photos.length} фото)</option>`;
+    const imgs = c.photos.map((p, idx) => `<div class="g-item"><img data-file="${p.file}" id="img_${c.id}_${idx}"><div>~${p.age} лет</div></div>`).join('');
+    cList.innerHTML += `<div class="card"><b>${c.name}</b> (${c.photos.length} фото)<br><small>${c.base || 'Черты заполнятся при загрузке фото'}</small><div class="gallery">${imgs}</div></div>`;
+  });
+  document.querySelectorAll('img[data-file]').forEach(async img => {
+    const f = img.getAttribute('data-file');
+    if (f) try { img.src = await getPrivateDataUrl(f); } catch (e) {}
+  });
+  const sList = document.getElementById('sceneList'), selScene = document.getElementById('selScene');
+  sList.innerHTML = ''; selScene.innerHTML = '<option value="">-- Выберите сцену --</option>';
+  db.timeline.forEach((s, idx) => {
+    sList.innerHTML += `<div class="card"><b>${s.title}</b><br><small>${s.prompt || s.action}</small></div>`;
+    selScene.innerHTML += `<option value="${idx}">${s.title}</option>`;
+  });
+}
+
+async function buildPrompt() {
+  const idx = document.getElementById('selScene').value;
+  const linksDiv = document.getElementById('photoLinks');
+  linksDiv.innerHTML = '';
+  if (idx === '') return;
+  const s = db.timeline[idx];
+  const anchor = db.settings.style_anchor ? ', ' + db.settings.style_anchor : '';
+  document.getElementById('outPrompt').value = (s.prompt || s.action || '') + anchor;
+  if (s.refs && s.refs.length) {
+    for (let i = 0; i < s.refs.length; i++) {
+      const r = s.refs[i];
+      if (r.file) {
+        linksDiv.innerHTML += `<div class="card"><b>${r.charName}</b> (~${r.age} лет):<br><img id="refImg_${i}" style="max-width:120px;border-radius:6px;margin:8px 0;display:block;"><button onclick="downloadPrivatePhoto('${r.file}')">Скачать референс на телефон</button></div>`;
+        try { document.getElementById(`refImg_${i}`).src = await getPrivateDataUrl(r.file); } catch (e) {}
+      }
+    }
+  }
+}
+
+function copyText(id) {
+  const el = document.getElementById(id);
+  el.select(); navigator.clipboard.writeText(el.value);
+  setStatus('Скопировано в буфер!', false);
+}
+
+loadDB();
