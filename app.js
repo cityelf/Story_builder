@@ -1,8 +1,8 @@
 const API_BASE = atob('aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbS9yZXBvcy9jaXR5ZWxmL1N0b3J5X2J1aWxkZXIvY29udGVudHMv');
 const AI_URL = atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL2NoYXQvY29tcGxldGlvbnM=');
-const AI_MODEL = 'google/gemini-2.5-flash';
 let db = { characters: [], timeline: [], full_story: "", settings: { style_anchor: "" } };
 let dbSha = '';
+let tocItems = [];
 
 function showTab(id, el) {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -34,6 +34,7 @@ async function fetchFileMeta(path) {
 async function loadDB() {
   document.getElementById('ghToken').value = localStorage.getItem('gh_token') || '';
   document.getElementById('aiToken').value = localStorage.getItem('ai_token') || '';
+  document.getElementById('aiModel').value = localStorage.getItem('ai_model') || 'openai/gpt-4o-mini';
   try {
     const data = await fetchFileMeta('database.json');
     dbSha = data.sha;
@@ -42,6 +43,7 @@ async function loadDB() {
     db.characters.forEach(c => { if (!c.photos) c.photos = c.photo ? [{ url: c.photo, age: 0, desc: c.base }] : []; });
     document.getElementById('ghAnchor').value = db.settings.style_anchor || '';
     document.getElementById('fullStory').value = db.full_story;
+    buildToc();
     renderAll();
     setStatus('База синхронизирована', false);
   } catch (e) { setStatus('Проверьте ключи во вкладке "Ключ"', true); }
@@ -68,6 +70,7 @@ async function saveDB() {
 async function saveCfg() {
   localStorage.setItem('gh_token', document.getElementById('ghToken').value.trim());
   localStorage.setItem('ai_token', document.getElementById('aiToken').value.trim());
+  localStorage.setItem('ai_model', document.getElementById('aiModel').value.trim() || 'openai/gpt-4o-mini');
   try {
     const meta = await fetchFileMeta('database.json');
     dbSha = meta.sha;
@@ -80,11 +83,12 @@ async function saveCfg() {
 
 async function callAI(messages) {
   const key = localStorage.getItem('ai_token') || '';
+  const model = localStorage.getItem('ai_model') || 'openai/gpt-4o-mini';
   if (!key) throw new Error('Нет ключа VseGPT');
   const res = await fetch(AI_URL, {
     method: 'POST',
     headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: AI_MODEL, messages: messages, temperature: 0.2 })
+    body: JSON.stringify({ model: model, messages: messages, temperature: 0.2 })
   });
   const data = await res.json();
   if (!data.choices) throw new Error(data.error ? data.error.message : 'Ошибка AI');
@@ -171,6 +175,59 @@ async function aiAnalyzeFragment() {
   } catch (e) { setStatus('Ошибка ИИ-разбора: ' + e.message, true); }
 }
 
+function buildToc() {
+  const txt = document.getElementById('fullStory').value;
+  const sel = document.getElementById('tocSelect');
+  tocItems = [];
+  sel.innerHTML = '<option value="">-- Быстрый переход по содержанию --</option>';
+  if (!txt) return;
+  const lines = txt.split('\n');
+  let pos = 0;
+  lines.forEach(line => {
+    const tr = line.trim();
+    if (tr.length > 0 && tr.length < 70 && (/^(глава|часть|пролог|эпилог|акт|сцена|\d+[\.\)])/i.test(tr) || tr === tr.toUpperCase())) {
+      tocItems.push({ title: tr, pos: pos });
+    }
+    pos += line.length + 1;
+  });
+  if (tocItems.length < 2) {
+    tocItems = [];
+    for (let i = 0; i < txt.length; i += 1500) {
+      const preview = txt.slice(i, i + 60).replace(/\s+/g, ' ').trim();
+      tocItems.push({ title: `Блок ${Math.floor(i / 1500) + 1}: ${preview}...`, pos: i });
+    }
+  }
+  tocItems.forEach((item, idx) => { sel.innerHTML += `<option value="${idx}">${item.title}</option>`; });
+}
+function selectParagraphAt(pos) {
+  const ta = document.getElementById('fullStory');
+  const txt = ta.value;
+  let start = txt.lastIndexOf('\n', pos);
+  start = start === -1 ? 0 : start + 1;
+  let end = txt.indexOf('\n', pos);
+  if (end === -1) end = txt.length;
+  ta.focus();
+  ta.setSelectionRange(start, end);
+  ta.scrollTop = ta.scrollHeight * (start / Math.max(1, txt.length)) - 60;
+}
+
+function jumpToToc() {
+  const idx = document.getElementById('tocSelect').value;
+  if (idx !== '') selectParagraphAt(tocItems[idx].pos);
+}
+
+function findInStory() {
+  const q = document.getElementById('searchBox').value.trim().toLowerCase();
+  if (!q) return alert('Введите слово для поиска');
+  const ta = document.getElementById('fullStory');
+  const txt = ta.value.toLowerCase();
+  let found = txt.indexOf(q, ta.selectionEnd);
+  if (found === -1) found = txt.indexOf(q, 0);
+  if (found === -1) return setStatus('Совпадений не найдено', true);
+  selectParagraphAt(found);
+  setStatus('Найдено и выделено!', false);
+}
+
 async function updateRepoFile(path, newText) {
   setStatus(`Обновление ${path} в GitHub...`, false);
   const meta = await fetchFileMeta(path);
@@ -236,11 +293,12 @@ async function readDocFile(input) {
   if (!file) return;
   try {
     document.getElementById('fullStory').value = file.name.endsWith('.docx') ? await extractDocxText(await file.arrayBuffer()) : await file.text();
+    buildToc();
     setStatus('Файл прочитан! Нажмите "Сохранить общий сюжет"', false);
   } catch (e) { setStatus('Ошибка чтения файла', true); }
 }
 
-async function saveFullStory() { db.full_story = document.getElementById('fullStory').value; await saveDB(); }
+async function saveFullStory() { db.full_story = document.getElementById('fullStory').value; buildToc(); await saveDB(); }
 
 function renderAll() {
   const cList = document.getElementById('charList'), uSel = document.getElementById('uploadCharSel');
