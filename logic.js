@@ -1432,3 +1432,94 @@ window.buildManualPrompt = async () => {
 };
 
 if (window.renderAll) window.renderAll();
+
+window.CENSOR_LADDER = [
+  'openai/gpt-4.1',
+  'openai/gpt-4o',
+  'google/gemini-2.5-pro',
+  'google/gemini-2.5-flash',
+  'meta-llama/llama-3.2-90b-vision-instruct',
+  'mistralai/pixtral-12b',
+  'mistralai/pixtral-large-2411',
+  'qwen/qwen-2.5-vl-32b-instruct',
+  'qwen/qwen-2.5-vl-72b-instruct',
+  'x-ai/grok-2-vision-1212'
+];
+
+window.callAI = async (messages) => {
+  const key = localStorage.getItem('ai_token') || '';
+  if (!key) throw new Error('Нет ключа VseGPT');
+  const first = document.getElementById('aiModel').value.trim();
+  const idx = window.CENSOR_LADDER.indexOf(first);
+  const softer = idx >= 0 ? window.CENSOR_LADDER.slice(idx) : [first, ...window.CENSOR_LADDER];
+  const chain = [...new Set(softer.filter(Boolean))].slice(0, 5);
+  let lastErr = '';
+  for (let i = 0; i < chain.length; i++) {
+    const m = chain[i];
+    try {
+      const r = await fetch(AI_URL, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: m, messages, temperature: 0.2 })
+      });
+      const d = await r.json();
+      window.checkBalance();
+      if (!d.choices) throw new Error(d.error ? d.error.message : 'Ошибка API');
+      const txt = d.choices[0].message.content || '';
+      if (/^(i['’]m sorry|sorry, i|i cannot|as an ai|i am unable|извините, я не могу)/i.test(txt.trim())) {
+        throw new Error('Фильтр цензуры');
+      }
+      document.getElementById('aiModel').value = m;
+      localStorage.setItem('ai_model', m);
+      return txt;
+    } catch (e) {
+      lastErr = `${m}: ${e.message}`;
+      if (i < chain.length - 1) setStatus(`Попытка ${i + 1}/5 (${m}): ${e.message} → снижаю цензуру (${chain[i + 1]})...`, true);
+    }
+  }
+  throw new Error('Все 5 попыток исчерпаны. ' + lastErr);
+};
+
+(() => {
+  const out = document.getElementById('outPrompt');
+  if (out && !document.getElementById('outLang')) {
+    out.insertAdjacentHTML('beforebegin', `
+      <select id="outLang" onchange="applyOutLang()">
+        <option value="en">Язык итогового промта: English</option>
+        <option value="ru">Язык итогового промта: Русский</option>
+      </select>`);
+  }
+})();
+
+window.lastEnPrompt = '';
+window.applyOutLang = async () => {
+  const out = document.getElementById('outPrompt');
+  const lang = document.getElementById('outLang')?.value || 'en';
+  const cur = out.value.trim();
+  if (!cur) return;
+  if (lang === 'en') {
+    if (window.lastEnPrompt) out.value = window.lastEnPrompt;
+    return;
+  }
+  if (!window.lastEnPrompt) window.lastEnPrompt = cur;
+  setStatus('Перевод итогового промта на русский...', false);
+  try {
+    const ru = await window.callAI([{ role: 'user', content: 'Translate this AI video/image generation prompt into natural, vivid Russian, keeping technical tags like [CHARACTER: ...], [LOCATION: ...], CAMERA:, LIGHTING: clear and accurate. Return ONLY the translated prompt:\n\n' + window.lastEnPrompt }]);
+    out.value = ru.trim();
+    setStatus('Промт переведен на русский!', false);
+  } catch (e) { setStatus('Ошибка перевода: ' + e.message, true); }
+};
+
+const origBuildManual = window.buildManualPrompt;
+window.buildManualPrompt = async () => {
+  await origBuildManual();
+  window.lastEnPrompt = document.getElementById('outPrompt').value;
+  if (document.getElementById('outLang')?.value === 'ru') await window.applyOutLang();
+};
+
+const origBuildScene = window.buildPrompt;
+window.buildPrompt = async () => {
+  if (origBuildScene) await origBuildScene();
+  window.lastEnPrompt = document.getElementById('outPrompt').value;
+  if (document.getElementById('outLang')?.value === 'ru') await window.applyOutLang();
+};
