@@ -339,3 +339,19 @@ window.uploadNewBookPart = async (input) => {
     setStatus(`Готово! Загружено частей: ${chunks.length}`, false);
   } catch (e) { setStatus('Ошибка: ' + e.message, true); }
 };
+
+(() => {
+  window.FALLBACK_MODELS = ['openai/gpt-4o', 'google/gemini-2.5-flash', 'x-ai/grok-2-vision-1212', 'mistralai/pixtral-large-2411', 'qwen/qwen-2.5-vl-72b-instruct'];
+  const inp = document.getElementById('aiModel');
+  if (!inp.value || inp.value.includes('mini')) {
+    inp.value = 'openai/gpt-4o';
+    localStorage.setItem('ai_model', 'openai/gpt-4o');
+  }
+  let dl = document.getElementById('vseModels');
+  if (!dl) { dl = document.createElement('datalist'); dl.id = 'vseModels'; document.body.appendChild(dl); }
+  inp.setAttribute('list', 'vseModels');
+  dl.innerHTML = window.FALLBACK_MODELS.map(m => `<option value="${m}">`).join('');
+  fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL21vZGVscw==')).then(r => r.json()).then(d => {
+    if (d?.data) dl.innerHTML = [...new Set([...window.FALLBACK_MODELS, ...d.data.map(x => x.id)])].map(m => `<option value="${m}">`).join('');
+  }).catch(() => {});
+})();
