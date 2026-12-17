@@ -1581,3 +1581,44 @@ window.saveFullStory = async () => {
   const d = await (await fetch(window.DATA_BASE + window.db.books[sel.value].file, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'upd', content, sha: window.partSha }) })).json();
   if (d.content) { window.partSha = d.content.sha; window.buildToc(); setStatus('Сохранено!', false); }
 };
+
+(() => {
+  const sb = document.getElementById('searchBox');
+  if (sb && !document.getElementById('tocSelect')) {
+    sb.insertAdjacentHTML('beforebegin', `<select id="tocSelect" onchange="jumpToToc()"></select>`);
+  }
+  const badBtn = document.querySelector('button[onclick="pushSelfUpdate()"]');
+  if (badBtn) badBtn.remove();
+  const origAiUpd = window.aiSelfUpdate;
+  if (origAiUpd) {
+    window.aiSelfUpdate = async () => {
+      if (confirm('Внимание: это перезапишет файл целиком через ИИ. Продолжить?')) await origAiUpd();
+    };
+  }
+})();
+
+window.buildToc = () => {
+  const txt = document.getElementById('fullStory').value, sel = document.getElementById('tocSelect');
+  if (!sel) return;
+  window.tocItems = [];
+  sel.innerHTML = '<option value="">-- Содержание части (главы / эпизоды) --</option>';
+  if (!txt) return;
+  let pos = 0;
+  txt.split('\n').forEach(line => {
+    const tr = line.trim();
+    const isPrintedToc = /\.{3,}/.test(tr) || /\d+$/.test(tr);
+    const isHeader = /^(глава|часть|пролог|эпилог|акт|сцена|интерлюдия|\d+[\.\)]|[IVXLCDM]+\.?$)/i.test(tr) || (tr.length > 3 && tr.length < 75 && tr === tr.toUpperCase());
+    if (!isPrintedToc && tr.length > 0 && tr.length < 80 && isHeader) {
+      window.tocItems.push({ title: tr, pos });
+    }
+    pos += line.length + 1;
+  });
+  if (window.tocItems.length < 2) {
+    window.tocItems = [];
+    for (let i = 0; i < txt.length; i += 2000) {
+      window.tocItems.push({ title: `Эпизод ${Math.floor(i / 2000) + 1}: ${txt.slice(i, i + 45).replace(/\s+/g, ' ').trim()}...`, pos: i });
+    }
+  }
+  window.tocItems.forEach((it, i) => { sel.innerHTML += `<option value="${i}">${it.title}</option>`; });
+};
+window.buildToc();
