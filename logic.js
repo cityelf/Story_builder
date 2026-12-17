@@ -1523,3 +1523,61 @@ window.buildPrompt = async () => {
   window.lastEnPrompt = document.getElementById('outPrompt').value;
   if (document.getElementById('outLang')?.value === 'ru') await window.applyOutLang();
 };
+
+window.saveTextAsParts = async (full, baseTitle) => {
+  if (!full.trim()) return alert('Введите или вставьте текст книги');
+  const chunks = [];
+  for (let pos = 0; pos < full.length;) {
+    let end = Math.min(pos + 150000, full.length);
+    if (end < full.length) { const nl = full.lastIndexOf('\n', end); if (nl > pos + 50000) end = nl; }
+    chunks.push(full.slice(pos, end)); pos = end;
+  }
+  for (let i = 0; i < chunks.length; i++) {
+    const title = chunks.length > 1 ? `${baseTitle} (${i + 1}/${chunks.length})` : baseTitle;
+    setStatus(`Сохранение в сейф: ${title}...`, false);
+    const fName = `books/part_${Date.now()}_${i + 1}.txt`, content = btoa(unescape(encodeURIComponent(chunks[i])));
+    const up = await (await fetch(window.DATA_BASE + fName, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'part', content }) })).json();
+    if (!up.content) throw new Error(up.message || 'Ошибка записи');
+    window.db.books.push({ id: Date.now() + i, title, file: fName });
+    if (i === chunks.length - 1) window.partSha = up.content.sha;
+  }
+  await window.saveDB();
+  document.getElementById('bookPartSel').value = window.db.books.length - 1;
+  document.getElementById('fullStory').value = chunks[chunks.length - 1];
+  window.buildToc();
+  setStatus(`Готово! Сохранено частей: ${chunks.length}`, false);
+};
+
+window.uploadNewBookPart = async (input) => {
+  const f = input.files[0]; if (!f) return;
+  setStatus('Чтение файла книги...', false);
+  try {
+    let text = '';
+    if (f.name.endsWith('.docx')) text = await window.extractDocx(await f.arrayBuffer());
+    else {
+      const buf = await f.arrayBuffer();
+      text = new TextDecoder('utf-8').decode(buf);
+      if (text.includes('\uFFFD')) text = new TextDecoder('windows-1251').decode(buf);
+    }
+    const tIn = document.getElementById('newPartTitle');
+    const title = (tIn && tIn.value.trim()) || f.name.replace(/\.(docx|txt)$/i, '');
+    await window.saveTextAsParts(text, title);
+    if (tIn) tIn.value = ''; input.value = '';
+  } catch (e) { setStatus('Ошибка: ' + e.message, true); }
+};
+
+window.saveFullStory = async () => {
+  const sel = document.getElementById('bookPartSel');
+  const text = document.getElementById('fullStory').value;
+  if (!sel || sel.value === '' || !window.db.books[sel.value]) {
+    const tIn = document.getElementById('newPartTitle');
+    const title = (tIn && tIn.value.trim()) || 'Том ' + (window.db.books.length + 1);
+    try { await window.saveTextAsParts(text, title); if (tIn) tIn.value = ''; }
+    catch (e) { setStatus('Ошибка: ' + e.message, true); }
+    return;
+  }
+  setStatus('Сохранение правок...', false);
+  const content = btoa(unescape(encodeURIComponent(text)));
+  const d = await (await fetch(window.DATA_BASE + window.db.books[sel.value].file, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'upd', content, sha: window.partSha }) })).json();
+  if (d.content) { window.partSha = d.content.sha; window.buildToc(); setStatus('Сохранено!', false); }
+};
