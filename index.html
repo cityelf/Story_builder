@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Story Builder</title>
+<style>
+  body { font-family: sans-serif; background: #121212; color: #eee; margin: 0; padding: 15px; }
+  .tabs { display: flex; gap: 5px; margin-bottom: 15px; }
+  .tab { flex: 1; padding: 10px; background: #222; border: 1px solid #333; color: #aaa; text-align: center; border-radius: 6px; cursor: pointer; font-weight: bold; }
+  .tab.active { background: #2e7d32; color: #fff; border-color: #2e7d32; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  input, textarea, select { width: 100%; box-sizing: border-box; background: #1e1e1e; color: #fff; border: 1px solid #333; padding: 10px; margin-bottom: 10px; border-radius: 6px; font-size: 15px; }
+  button { width: 100%; padding: 12px; background: #1976d2; color: #fff; border: none; border-radius: 6px; font-size: 16px; font-weight: bold; cursor: pointer; margin-bottom: 10px; }
+  button.green { background: #2e7d32; }
+  .card { background: #1c1c1c; border: 1px solid #333; padding: 12px; border-radius: 8px; margin-bottom: 10px; }
+  .card img { max-width: 80px; border-radius: 6px; display: block; margin-top: 8px; }
+  .status { font-size: 13px; color: #4caf50; margin-bottom: 10px; text-align: center; }
+</style>
+</head>
+<body>
+
+<div class="tabs">
+  <div class="tab active" onclick="showTab('gen')">Сборка</div>
+  <div class="tab" onclick="showTab('chars')">Герои</div>
+  <div class="tab" onclick="showTab('story')">Сюжет</div>
+  <div class="tab" onclick="showTab('cfg')">Ключ</div>
+</div>
+
+<div id="status" class="status">Загрузка базы...</div>
+
+<!-- Вкладка 1: Сборка промта -->
+<div id="gen" class="panel active">
+  <select id="selScene" onchange="buildPrompt()"></select>
+  <textarea id="outPrompt" rows="7" placeholder="Итоговый промт появится здесь..."></textarea>
+  <button class="green" onclick="copyText('outPrompt')">Скопировать промт</button>
+  <div id="photoLinks"></div>
+</div>
+
+<!-- Вкладка 2: Персонажи -->
+<div id="chars" class="panel">
+  <div class="card">
+    <input id="cName" placeholder="Имя персонажа">
+    <textarea id="cBase" rows="3" placeholder="Неизменная внешность (на англ. для генератора)"></textarea>
+    <input type="file" id="cFile" accept="image/*">
+    <button onclick="addChar()">Сохранить персонажа и фото</button>
+  </div>
+  <div id="charList"></div>
+</div>
+
+<!-- Вкладка 3: Сюжет -->
+<div id="story" class="panel">
+  <div class="card">
+    <input id="sTitle" placeholder="Название / Номер сцены">
+    <textarea id="sAction" rows="3" placeholder="Суть действия и локация"></textarea>
+    <select id="sChar"></select>
+    <input id="sState" placeholder="Возраст и состояние героя в этой сцене">
+    <button onclick="addScene()">Добавить в таймлайн</button>
+  </div>
+  <div id="sceneList"></div>
+</div>
+
+<!-- Вкладка 4: Настройки GitHub -->
+<div id="cfg" class="panel">
+  <div class="card">
+    <input id="ghToken" type="password" placeholder="Вставьте токен github_pat_...">
+    <textarea id="ghAnchor" rows="2" placeholder="Базовый стиль (хвост промта)"></textarea>
+    <button class="green" onclick="saveCfg()">Сохранить настройки</button>
+  </div>
+</div>
+
+<script>
+const OWNER = 'cityelf';
+const REPO = 'Story_builder';
+let db = { characters: [], timeline: [], settings: { style_anchor: "" } };
+let dbSha = '';
+
+function showTab(id) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  event.target.classList.add('active');
+  document.getElementById(id).classList.add('active');
+}
+
+function setStatus(msg, err = false) {
+  const el = document.getElementById('status');
+  el.style.color = err ? '#f44336' : '#4caf50';
+  el.textContent = msg;
+}
+
+function getHeaders() {
+  const token = localStorage.getItem('gh_token') || '';
+  return {
+    'Authorization': 'Bearer ' + token,
+    'Accept': 'application/vnd.github+json',
+    'Content-Type': 'application/json'
+  };
+}
+
+async function loadDB() {
+  document.getElementById('ghToken').value = localStorage.getItem('gh_token') || '';
+  try {
+    const res = await fetch(`https://github.com{OWNER}/${REPO}/contents/database.json?t=${Date.now()}`, { headers: getHeaders() });
+    const data = await res.json();
+    dbSha = data.sha;
+    db = JSON.parse(decodeURIComponent(escape(atob(data.content))));
+    document.getElementById('ghAnchor').value = db.settings.style_anchor || '';
+    renderAll();
+    setStatus('База синхронизирована');
+  } catch (e) {
+    setStatus('Введите токен во вкладке "Ключ"', true);
+  }
+}
+
+async function saveDB() {
+  setStatus('Сохранение в GitHub...');
+  const content = btoa(unescape(encodeURIComponent(JSON.stringify(db, null, 2))));
+  const res = await fetch(`https://github.com{OWNER}/${REPO}/contents/database.json`, {
+    method: 'PUT',
+    headers: getHeaders(),
+    body: JSON.stringify({ message: 'update db', content, sha: dbSha })
+  });
+  const data = await res.json();
+  if (data.content) {
+    dbSha = data.content.sha;
+    renderAll();
+    setStatus('Сохранено в репозиторий!');
+  } else {
+    setStatus('Ошибка сохранения. Проверьте токен.', true);
+  }
+}
+
+function saveCfg() {
+  localStorage.setItem('gh_token', document.getElementById('ghToken').value.trim());
+  db.settings.style_anchor = document.getElementById('ghAnchor').value.trim();
+  saveDB();
+}
+
+async function uploadPhoto(file) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const base64 = reader.result.split(',')[1];
+      const fileName = 'images/' + Date.now() + '_' + file.name.replace(/[^a-zA-Z0-9.]/g, '');
+      const res = await fetch(`https://github.com{OWNER}/${REPO}/contents/${fileName}`, {
+        method: 'PUT',
+        headers: getHeaders(),
+        body: JSON.stringify({ message: 'upload photo', content: base64 })
+      });
+      const data = await res.json();
+      resolve(data.content ? data.content.download_url : '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function addChar() {
+  const name = document.getElementById('cName').value.trim();
+  const base = document.getElementById('cBase').value.trim();
+  const file = document.getElementById('cFile').files[0];
+  if (!name || !base) return alert('Заполните имя и описание');
+  setStatus('Загрузка фото и данных...');
+  let photoUrl = '';
+  if (file) photoUrl = await uploadPhoto(file);
+  db.characters.push({ id: Date.now(), name, base, photo: photoUrl });
+  document.getElementById('cName').value = '';
+  document.getElementById('cBase').value = '';
+  document.getElementById('cFile').value = '';
+  await saveDB();
+}
+
+async function addScene() {
+  const title = document.getElementById('sTitle').value.trim();
+  const action = document.getElementById('sAction').value.trim();
+  const charId = document.getElementById('sChar').value;
+  const state = document.getElementById('sState').value.trim();
+  if (!title || !action) return alert('Заполните сцену');
+  db.timeline.push({ id: Date.now(), title, action, charId, state });
+  document.getElementById('sTitle').value = '';
+  document.getElementById('sAction').value = '';
+  document.getElementById('sState').value = '';
+  await saveDB();
+}
+
+function renderAll() {
+  const cList = document.getElementById('charList');
+  const sChar = document.getElementById('sChar');
+  cList.innerHTML = '';
+  sChar.innerHTML = '<option value="">-- Без персонажа --</option>';
+  db.characters.forEach(c => {
+    cList.innerHTML += `<div class="card"><b>${c.name}</b><br><small>${c.base}</small>${c.photo ? `<img src="${c.photo}">` : ''}</div>`;
+    sChar.innerHTML += `<option value="${c.id}">${c.name}</option>`;
+  });
+
+  const sList = document.getElementById('sceneList');
+  const selScene = document.getElementById('selScene');
+  sList.innerHTML = '';
+  selScene.innerHTML = '<option value="">-- Выберите сцену --</option>';
+  db.timeline.forEach((s, idx) => {
+    const ch = db.characters.find(c => c.id == s.charId);
+    sList.innerHTML += `<div class="card"><b>${s.title}</b><br>${s.action}<br><small>${ch ? ch.name + ': ' + s.state : ''}</small></div>`;
+    selScene.innerHTML += `<option value="${idx}">${s.title}</option>`;
+  });
+}
+
+function buildPrompt() {
+  const idx = document.getElementById('selScene').value;
+  const linksDiv = document.getElementById('photoLinks');
+  linksDiv.innerHTML = '';
+  if (idx === '') return;
+  const s = db.timeline[idx];
+  const ch = db.characters.find(c => c.id == s.charId);
+  let parts = [];
+  if (ch) {
+    parts.push(`${ch.base}, ${s.state}`);
+    if (ch.photo) {
+      linksDiv.innerHTML = `<div class="card">Референс (${ch.name}):<br><input id="refUrl" value="${ch.photo}" readonly><button onclick="copyText('refUrl')">Скопировать ссылку на фото</button></div>`;
+    }
+  }
+  parts.push(s.action);
+  if (db.settings.style_anchor) parts.push(db.settings.style_anchor);
+  document.getElementById('outPrompt').value = parts.filter(Boolean).join(', ');
+}
+
+function copyText(id) {
+  const el = document.getElementById(id);
+  el.select();
+  navigator.clipboard.writeText(el.value);
+  setStatus('Скопировано в буфер!');
+}
+
+loadDB();
+</script>
+</body>
+</html>
