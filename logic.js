@@ -1800,3 +1800,91 @@ Reply STRICTLY in valid JSON where keys are exact names and values are English p
   await window.saveDB();
   setStatus('Каноничные образы по книге сохранены!', false);
 };
+
+window.getLiveModels = async (visionOnly = false) => {
+  try {
+    const d = await (await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL21vZGVscw=='))).json();
+    const list = (d?.data || []).map(x => x.id);
+    const vRx = /vision|vl|pixtral|gemini-3|gemini-2\.0|gpt-4o|gpt-4\.1|gpt-5|grok-3|grok-4|grok-2-vision|claude-3\.7|claude-4/i;
+    const tRx = /grok|qwen|deepseek|mistral|gemini-3|gpt-4o|gpt-4\.1|gpt-5/i;
+    const filtered = list.filter(id => !/2\.5-flash|mini|nano|audio|realtime|embed|tts|whisper/i.test(id) && (visionOnly ? vRx.test(id) : tRx.test(id)));
+    const rank = (id) => /grok/i.test(id) ? 1 : /qwen/i.test(id) ? 2 : /deepseek|mistral|pixtral/i.test(id) ? 3 : /gemini/i.test(id) ? 4 : 5;
+    return filtered.sort((a, b) => rank(a) - rank(b));
+  } catch (e) { return []; }
+};
+
+(async () => {
+  const live = await window.getLiveModels(true);
+  if (!live.length) return;
+  window.CENSOR_LADDER = live;
+  const sel = document.getElementById('aiModel');
+  if (sel) {
+    const tag = (id) => /grok/i.test(id) ? '0ценз' : /qwen/i.test(id) ? '0ценз' : /pixtral|mistral/i.test(id) ? 'мин.ценз' : /gemini/i.test(id) ? 'ср.ценз' : 'ж.ценз';
+    sel.innerHTML = live.map(id => `<option value="${id}">${id} [${tag(id)}]</option>`).join('');
+    const saved = localStorage.getItem('ai_model');
+    sel.value = live.includes(saved) ? saved : live[0];
+    localStorage.setItem('ai_model', sel.value);
+  }
+})();
+
+window.scanBookCharacters = async () => {
+  if (!window.db.books?.length) return alert('Сначала загрузите книгу во вкладке Сюжет');
+  const rawNames = document.getElementById('bookCharsInp').value.split(',').map(s => s.trim()).filter(Boolean);
+  if (!rawNames.length) return alert('Введите хотя бы одно имя героя');
+  const key = localStorage.getItem('ai_token') || '';
+  if (!key) return alert('Нет ключа VseGPT');
+
+  setStatus('Получаю список живых моделей VseGPT...', false);
+  const live = await window.getLiveModels(false);
+  const models = live.slice(0, 6);
+  if (!models.length) return setStatus('Не удалось получить список моделей', true);
+
+  let acc = {};
+  rawNames.forEach(n => acc[n] = '');
+
+  for (let i = 0; i < window.db.books.length; i++) {
+    const b = window.db.books[i];
+    try {
+      const m = await window.fetchMeta(b.file);
+      const fullText = decodeURIComponent(escape(atob(m.content.replace(/\n/g, ''))));
+      const step = 35000, totalSub = Math.ceil(fullText.length / step);
+
+      for (let s = 0; s < totalSub; s++) {
+        const chunk = fullText.slice(s * step, (s + 1) * step);
+        setStatus(`Часть ${i + 1}/${window.db.books.length} (блок ${s + 1}/${totalSub})...`, false);
+        const prompt = `Extract ONLY canonical physical appearance details explicitly written in this text for: ${JSON.stringify(rawNames)}.
+Existing profiles: ${JSON.stringify(acc)}.
+Rules: Strict literal accuracy from text ONLY (face, eyes, hair, height, build, scars/moles, age traits, signature clothes). Merge new findings with existing notes.
+Reply STRICTLY in valid JSON where keys are exact names and values are English photorealistic prompts (900-1300 chars):`;
+
+        let resTxt = '', lastErr = '';
+        for (const model of models) {
+          try {
+            const r = await fetch(AI_URL, {
+              method: 'POST',
+              headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt + '\n\n' + chunk }], temperature: 0.1 })
+            });
+            const d = await r.json();
+            window.checkBalance();
+            if (d.choices?.[0]?.message?.content) { resTxt = d.choices[0].message.content; break; }
+            lastErr = d.error?.message || JSON.stringify(d);
+          } catch (e) { lastErr = e.message; }
+        }
+        if (!resTxt) throw new Error(lastErr || 'Отказ всех моделей');
+        const parsed = JSON.parse(resTxt.replace(/`{3}json|`{3}/g, '').trim());
+        rawNames.forEach(n => { if (parsed[n]) acc[n] = parsed[n]; });
+      }
+    } catch (e) { setStatus(`Сбой на части ${i + 1}: ${e.message}`, true); return; }
+  }
+
+  rawNames.forEach((n, idx) => {
+    if (!acc[n]) return;
+    let ch = window.db.characters.find(c => c.name.toLowerCase() === n.toLowerCase());
+    if (!ch) window.db.characters.push({ id: Date.now() + idx, name: n, base: '', abs_prompt: '', book_prompt: acc[n], photos: [] });
+    else ch.book_prompt = acc[n];
+  });
+  document.getElementById('bookCharsInp').value = '';
+  await window.saveDB();
+  setStatus('Каноничные образы по книге сохранены!', false);
+};
