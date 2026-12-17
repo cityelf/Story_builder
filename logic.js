@@ -764,3 +764,75 @@ window.renderAll = () => {
   }
 };
 window.bootApp();
+
+window.processNextPhoto = async () => {
+  let box = document.getElementById('photoReviewBox');
+  if (!box) {
+    box = document.createElement('div'); box.id = 'photoReviewBox'; box.className = 'card';
+    box.style.borderColor = '#ef6c00'; document.getElementById('charList').before(box);
+  }
+  if (!window.uploadQueue.length) { box.remove(); return setStatus('Все фото разобраны!', false); }
+  const item = window.uploadQueue[0];
+  box.innerHTML = `<b>Анализ фото...</b> (в очереди: ${window.uploadQueue.length})`;
+  setStatus('ИИ разбирает фото...', false);
+  try {
+    const dataUrl = await window.resizeImg(item.file);
+    const known = window.db.characters.map(c => ({ id: c.id, name: c.name, traits: (c.base || '').slice(0, 300) }));
+    const prompt = `Analyze ALL people on this image for artistic cinema reference. Known characters: ${JSON.stringify(known)}. Hint id: "${item.hintCid || ''}".
+Reply STRICTLY in valid JSON without markdown:
+{
+  "people": [{
+    "box": [ymin, xmin, ymax, xmax],
+    "matched_id": number_or_null,
+    "age": number,
+    "body_prompt": "Detailed English description (1000-1300 chars) of face, eyes, hair, physique, height/build, and visible skin marks (moles, freckles, scars on neck/shoulders/back/arms). ZERO mention of clothes and ZERO explicit anatomical terms.",
+    "nude_prompt": "Detailed artistic English figure study (1000-1400 chars) of the unclothed body, natural anatomy, skin texture, moles/scars, and proportions, ZERO clothing.",
+    "full_prompt": "Detailed English description (1100-1500 chars) combining face/physique/marks PLUS clothing and footwear worn (if unclothed, same as nude_prompt).",
+    "outfit_title": "Название одежды на русском (пусто, если без одежды)",
+    "outfit_prompt": "Detailed English description (300-500 chars) of ONLY clothing and footwear (empty if unclothed)."
+  }],
+  "group_prompt": "If 2+ people: detailed English description (1000-1400 chars) of full group scene, poses, outfits, relative heights, build and ages. Empty if 1 person.",
+  "group_scale_prompt": "If 2+ people: concise English comparison (400-600 chars) of ONLY relative height differences, body size ratios, and age gaps, ZERO clothing/background. Empty if 1 person."
+}`;
+    const raw = await window.callAI([{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUrl } }] }]);
+    const info = JSON.parse(raw.replace(/`{3}json|`{3}/g, '').trim());
+    if (!info.people || !info.people.length) throw new Error('Люди не найдены');
+    window.curReview = { dataUrl, info };
+
+    let html = `<b>Найдено людей: ${info.people.length}</b><img src="${dataUrl}" style="max-width:100%;max-height:170px;border-radius:6px;margin:8px 0;display:block;">`;
+    for (let i = 0; i < info.people.length; i++) {
+      const p = info.people[i], thumb = await window.cropPerson(dataUrl, p.box);
+      const mChar = window.db.characters.find(c => c.id == p.matched_id);
+      const charOpts = window.db.characters.map(c => `<option value="${c.id}" ${c.id == p.matched_id ? 'selected' : ''}>${c.name}</option>`).join('');
+      const hasOut = Boolean(p.outfit_prompt && p.outfit_prompt.trim());
+      html += `<div style="border:1px solid #444;padding:8px;border-radius:6px;margin-bottom:8px;background:#161616;">
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
+          <img src="${thumb}" style="width:50px;height:50px;object-fit:cover;border-radius:4px;">
+          <div><b>Человек #${i + 1}</b><br><small style="color:#90caf9;">${mChar ? 'Опознан: ' + mChar.name : 'Не опознан'}</small></div>
+        </div>
+        <select id="pAct_${i}" onchange="togglePersonChoice(${i})">
+          ${mChar ? `<option value="yes" selected>Да, это ${mChar.name}</option>` : ''}
+          <option value="exist" ${!mChar && window.db.characters.length ? 'selected' : ''}>Нет — выбрать из имеющихся</option>
+          <option value="new" ${!mChar && !window.db.characters.length ? 'selected' : ''}>Нет — создать нового героя</option>
+          <option value="skip">Посторонний (не сохранять)</option>
+        </select>
+        <select id="pExist_${i}" style="display:${!mChar && window.db.characters.length ? 'block' : 'none'};">${charOpts}</select>
+        <input id="pNew_${i}" placeholder="Имя нового героя" style="display:${!mChar && !window.db.characters.length ? 'block' : 'none'};">
+        <div id="pDetails_${i}">
+          <span class="lbl">Возраст:</span><input id="pAge_${i}" type="number" value="${p.age || 25}">
+          <select id="pMode_${i}">
+            <option value="all" selected>Сохранить все варианты (фигура/родинки + нагота + одежда)</option>
+            <option value="body_nude">Оба без одежды (фигура/родинки + художественная нагота)</option>
+            <option value="body">Только фигура, лицо и родинки/шрамы</option>
+            <option value="nude">Только художественная нагота</option>
+            <option value="full">Внешность с одеждой</option>
+          </select>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;margin-bottom:6px;"><input type="checkbox" id="pOutSave_${i}" ${hasOut ? 'checked' : ''} style="width:auto;margin:0;"> В каталог одежды:</label>
+          <input id="pOutTitle_${i}" value="${p.outfit_title || ''}" placeholder="Название одежды">
+        </div>
+      </div>`;
+    }
+    html += `<button class="green" onclick="confirmPhotoSave()">Подтвердить и сохранить</button><button onclick="skipPhotoReview()" style="background:#555;">Пропустить</button>`;
+    box.innerHTML = html; setStatus('Проверьте параметры', false);
+  } catch (e) { box.innerHTML = `<b>Ошибка:</b> ${e.message}<br><button onclick="skipPhotoReview()">Пропустить</button>`; }
+};
