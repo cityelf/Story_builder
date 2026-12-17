@@ -1058,3 +1058,93 @@ Reply STRICTLY in valid JSON without markdown:
     box.innerHTML = html; setStatus('Проверьте параметры', false);
   } catch (e) { box.innerHTML = `<b>Ошибка:</b> ${e.message}<br><button onclick="skipPhotoReview()">Пропустить</button>`; }
 };
+
+window.copyAbsPrompt = (cid) => {
+  const c = window.db.characters.find(x => x.id == cid);
+  const txt = c ? (c.abs_prompt || c.base || '') : '';
+  if (!txt) return alert('Промт черт пока пуст');
+  navigator.clipboard.writeText(txt);
+  setStatus('Промт абсолютных черт скопирован!', false);
+};
+
+window.confirmPhotoSave = async () => {
+  const { dataUrl, info } = window.curReview, active = [];
+  for (let i = 0; i < info.people.length; i++) {
+    const act = document.getElementById(`pAct_${i}`).value;
+    if (act === 'skip') continue;
+    let ch = null;
+    if (act === 'yes') ch = window.db.characters.find(c => c.id == info.people[i].matched_id);
+    else if (act === 'exist') ch = window.db.characters.find(c => c.id == document.getElementById(`pExist_${i}`).value);
+    else if (act === 'new') {
+      const nm = document.getElementById(`pNew_${i}`).value.trim();
+      if (!nm) return alert(`Введите имя для Человека #${i + 1}`);
+      ch = { id: Date.now() + i, name: nm, base: '', abs_prompt: '', photos: [] };
+      window.db.characters.push(ch);
+    }
+    if (ch) active.push({ i, ch, p: info.people[i], age: Number(document.getElementById(`pAge_${i}`).value) || 25, mode: document.getElementById(`pMode_${i}`).value, saveOut: document.getElementById(`pOutSave_${i}`).checked, outTitle: document.getElementById(`pOutTitle_${i}`).value.trim() });
+  }
+  if (!active.length) { window.uploadQueue.shift(); return window.processNextPhoto(); }
+
+  setStatus('Сохранение в сейф...', false);
+  const isGroup = active.length > 1;
+  const slug = active.map(a => `${(a.ch.name.replace(/[^a-zA-Z0-9]/g, '') || 'Hero')}_${a.age}`).join('_');
+  const fName = `${isGroup ? 'groups' : 'images'}/${slug}_${Date.now().toString().slice(-4)}.jpg`;
+  const up = await (await fetch(window.DATA_BASE + fName, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'photo', content: dataUrl.split(',')[1] }) })).json();
+  if (!up.content) return setStatus('Ошибка GitHub', true);
+
+  active.forEach(a => {
+    const m = a.mode;
+    if (a.p.abs_prompt && a.p.abs_prompt.trim()) {
+      a.ch.abs_prompt = a.p.abs_prompt.trim();
+      a.ch.base = a.ch.abs_prompt;
+    } else if (!a.ch.base && a.p.body_prompt) {
+      a.ch.base = a.p.body_prompt;
+    }
+    a.ch.photos.push({
+      age: a.age, file: fName, mode: m,
+      body_prompt: ['all', 'body_nude', 'body'].includes(m) ? (a.p.body_prompt || '') : '',
+      nude_prompt: ['all', 'body_nude', 'nude'].includes(m) ? (a.p.nude_prompt || '') : '',
+      full_prompt: ['all', 'full'].includes(m) ? (a.p.full_prompt || '') : '',
+      desc: a.p.body_prompt || a.p.full_prompt || ''
+    });
+    if (a.saveOut && a.p.outfit_prompt && a.p.outfit_prompt.trim()) {
+      if (!window.db.outfits) window.db.outfits = [];
+      window.db.outfits.push({ id: Date.now() + a.i, title: a.outTitle || 'Комплект', prompt: a.p.outfit_prompt });
+    }
+  });
+
+  if (isGroup) {
+    if (!window.db.groups) window.db.groups = [];
+    window.db.groups.push({
+      id: Date.now(), title: active.map(a => `${a.ch.name} (${a.age} л.)`).join(' + '), file: fName,
+      prompt: info.group_prompt || active.map(a => a.p.full_prompt).join('; '),
+      scale_prompt: info.group_scale_prompt || active.map(a => `${a.ch.name}: age ${a.age}`).join(', ')
+    });
+  }
+  await window.saveDB();
+  window.uploadQueue.shift(); window.processNextPhoto();
+};
+
+window.renderAll = () => {
+  const cList = document.getElementById('charList'), uSel = document.getElementById('uploadCharSel');
+  if (cList && uSel) {
+    cList.innerHTML = ''; uSel.innerHTML = '<option value="">-- Автоопределение по фото (или подсказка) --</option>';
+    window.db.characters.forEach(c => {
+      uSel.innerHTML += `<option value="${c.id}">${c.name} (${c.photos.length})</option>`;
+      const imgs = c.photos.map(p => `<div class="g-item"><img data-file="${p.file}"><div>~${p.age}л</div></div>`).join('');
+      const absTxt = c.abs_prompt || c.base || 'Абсолютные черты появятся после первого фото';
+      cList.innerHTML += `<div class="card"><b>${c.name}</b> (${c.photos.length} фото)<br><small style="color:#bbb;">${absTxt}</small><button style="margin-top:6px;padding:6px;font-size:13px;" onclick="copyAbsPrompt(${c.id})">Скопировать абсолютные черты (для генерации фото)</button><div class="gallery">${imgs}</div></div>`;
+    });
+    if (window.db.groups && window.db.groups.length) {
+      const gImgs = window.db.groups.map(g => `<div class="g-item" style="width:95px;"><img data-file="${g.file}"><div>${g.title}</div></div>`).join('');
+      cList.innerHTML += `<div class="card"><b>Групповые фото (${window.db.groups.length})</b><div class="gallery">${gImgs}</div></div>`;
+    }
+    document.querySelectorAll('img[data-file]').forEach(async img => { if (!img.src) try { img.src = await window.getPrivImg(img.getAttribute('data-file')); } catch (e) {} });
+  }
+  const mChar = document.getElementById('manChar'), mOut = document.getElementById('manOutfit'), mg = document.getElementById('manGroup');
+  if (mChar) { const cur = mChar.value; mChar.innerHTML = '<option value="">-- Выберите героя --</option>'; window.db.characters.forEach(c => mChar.innerHTML += `<option value="${c.id}">${c.name}</option>`); if (cur) { mChar.value = cur; if (window.updateManVariants) window.updateManVariants(); } }
+  if (mOut) { const cur = mOut.value; mOut.innerHTML = '<option value="">-- Без доп. комплекта одежды --</option>'; (window.db.outfits || []).forEach((o, i) => mOut.innerHTML += `<option value="${i}">${o.title}</option>`); if (cur !== '') mOut.value = cur; }
+  if (mg) { const cur = mg.value; mg.innerHTML = '<option value="">-- Выберите групповой снимок --</option>'; (window.db.groups || []).forEach((g, i) => mg.innerHTML += `<option value="${i}">${g.title}</option>`); if (cur !== '') mg.value = cur; }
+  if (window.renderBooksAndScenes) window.renderBooksAndScenes();
+};
+window.renderAll();
