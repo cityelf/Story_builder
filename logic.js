@@ -1360,3 +1360,75 @@ window.renderAll = () => {
   }
 };
 window.renderAll();
+
+(() => {
+  const actInp = document.getElementById('manAction');
+  if (actInp && !document.getElementById('manLoc')) {
+    actInp.insertAdjacentHTML('beforebegin', `
+      <select id="manLoc" onchange="buildManualPrompt()"></select>
+      <input id="manLocPlace" oninput="buildManualPrompt()" placeholder="Где именно в локации (напр. сидит за столом у окна)">
+      <select id="manCam" onchange="buildManualPrompt()">
+        <option value="">Камера: По умолчанию (не указано)</option>
+        <option value="Camera follows smoothly behind the character (tracking shot from behind)">Камера: Следует сзади</option>
+        <option value="Camera moves backward ahead of the moving character (leading front tracking shot)">Камера: Движется перед персонажем</option>
+        <option value="Static camera positioned behind the character (over-the-shoulder / rear static angle)">Камера: Стоит позади</option>
+        <option value="High-angle shot looking down from above">Камера: Сверху</option>
+        <option value="Low-angle shot looking up from below">Камера: Снизу</option>
+        <option value="Intimate close-up shot focusing on facial expressions and details">Камера: Вблизи (крупный план)</option>
+        <option value="Wide-angle establishing shot from a distance showing full environment">Камера: Далеко (общий план)</option>
+      </select>
+      <select id="manLight" onchange="buildManualPrompt()">
+        <option value="">Свет: По умолчанию (не указано)</option>
+        <option value="Soft natural daylight coming from the side, gentle shadows">Свет: Мягкий дневной</option>
+        <option value="Warm golden hour sunset lighting with long dramatic shadows">Свет: Закатный / золотой час</option>
+        <option value="Dim moonlight night scene with cool blue shadows and rim light">Свет: Ночной / лунный</option>
+        <option value="Warm flickering candlelight / firelight illuminating faces from below">Свет: Свечи / камин</option>
+        <option value="Cold overcast diffused light, muted desaturated tones">Свет: Пасмурный / холодный</option>
+        <option value="Strong dramatic backlighting creating partial silhouettes and glowing edges">Свет: Контровой / силуэтный</option>
+        <option value="High-contrast chiaroscuro dramatic studio lighting">Свет: Контрастный / драматичный</option>
+      </select>`);
+  }
+})();
+
+window.buildManualPrompt = async () => {
+  const list = window.sceneCast.length ? window.sceneCast : (window.buildHeroChunk() ? [window.buildHeroChunk()] : []);
+  const g = window.db.groups?.[document.getElementById('manGroup')?.value];
+  const gMode = document.getElementById('manGroupMode')?.value || 'full';
+  const loc = window.db.locations?.[document.getElementById('manLoc')?.value];
+  const locPlace = document.getElementById('manLocPlace')?.value.trim() || '';
+  const cam = document.getElementById('manCam')?.value || '';
+  const light = document.getElementById('manLight')?.value || '';
+  const act = document.getElementById('manAction').value.trim();
+  const anchor = window.db.settings.style_anchor || '';
+  if (!list.length && !g && !loc) return;
+
+  let parts = list.map(x => x.prompt);
+  if (g) {
+    parts.push((gMode === 'scale' && g.scale_prompt) ? ('PROPORTIONS & AGE SCALE REFERENCE ONLY (ignore reference clothes/poses): ' + g.scale_prompt) : g.prompt);
+  }
+  if (loc) {
+    const placeRule = locPlace ? ` Characters are naturally positioned within this space: ${locPlace}.` : ' Characters are naturally integrated into the scene geometry, lighting, and perspective of this environment.';
+    parts.push(`[LOCATION: ${loc.title}] ${loc.prompt}.${placeRule}`);
+  }
+  if (act) parts.push(act);
+  if (cam) parts.push(`CAMERA: ${cam}`);
+  if (light) parts.push(`LIGHTING: ${light}`);
+  if (anchor) parts.push(anchor);
+  document.getElementById('outPrompt').value = parts.filter(Boolean).join(', ');
+
+  const linksDiv = document.getElementById('photoLinks');
+  linksDiv.innerHTML = '';
+  const allRefs = [
+    ...list.filter(x => x.file),
+    ...(g ? [{ name: 'Группа: ' + g.title, age: '', file: g.file }] : []),
+    ...(loc ? [{ name: 'Локация: ' + loc.title, age: '', file: loc.file }] : [])
+  ];
+  window.currentActiveRefs = allRefs;
+  for (let i = 0; i < allRefs.length; i++) {
+    const r = allRefs[i];
+    linksDiv.innerHTML += `<div class="card"><b>${r.name}</b> ${r.age ? '(~' + r.age + ' л.)' : ''}:<br><img id="mRef_${i}" style="max-width:120px;border-radius:6px;margin:8px 0;display:block;"><button type="button" onclick="downloadPrivatePhoto('${r.file}')">Скачать референс</button></div>`;
+    try { document.getElementById(`mRef_${i}`).src = await window.getPrivImg(r.file); } catch (e) {}
+  }
+};
+
+if (window.renderAll) window.renderAll();
