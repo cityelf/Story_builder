@@ -3,8 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Story Builder</title>
-<script src="https://cloudflare.com"></script>
+<title>Story Builder AI</title>
 <style>
   body { font-family: sans-serif; background: #121212; color: #eee; margin: 0; padding: 15px; }
   .tabs { display: flex; gap: 5px; margin-bottom: 15px; }
@@ -17,7 +16,9 @@
   button.green { background: #2e7d32; }
   button.orange { background: #ef6c00; }
   .card { background: #1c1c1c; border: 1px solid #333; padding: 12px; border-radius: 8px; margin-bottom: 10px; }
-  .card img { max-width: 80px; border-radius: 6px; display: block; margin-top: 8px; }
+  .gallery { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .g-item { width: 70px; font-size: 11px; text-align: center; background: #252525; padding: 4px; border-radius: 4px; }
+  .g-item img { width: 100%; height: 70px; object-fit: cover; border-radius: 4px; }
   .status { font-size: 13px; color: #4caf50; margin-bottom: 10px; text-align: center; }
   .lbl { font-size: 13px; color: #aaa; margin-bottom: 5px; display: block; }
 </style>
@@ -30,43 +31,49 @@
   <div class="tab" onclick="showTab('cfg', this)">Ключ</div>
 </div>
 <div id="status" class="status">Загрузка базы...</div>
+
 <div id="gen" class="panel active">
   <select id="selScene" onchange="buildPrompt()"></select>
   <textarea id="outPrompt" rows="7" placeholder="Итоговый промт появится здесь..."></textarea>
   <button class="green" onclick="copyText('outPrompt')">Скопировать промт</button>
   <div id="photoLinks"></div>
 </div>
+
 <div id="chars" class="panel">
   <div class="card">
-    <input id="cName" placeholder="Имя персонажа">
-    <textarea id="cBase" rows="3" placeholder="Неизменная внешность (на англ.)"></textarea>
-    <input type="file" id="cFile" accept="image/*">
-    <button onclick="addChar()">Сохранить персонажа и фото</button>
+    <span class="lbl">1. Создать нового героя:</span>
+    <input id="cName" placeholder="Имя (напр. Николай)">
+    <textarea id="cBase" rows="2" placeholder="Неизменные черты (напр. шрам на брови, серые глаза)"></textarea>
+    <button onclick="addChar()">Создать карточку героя</button>
+  </div>
+  <div class="card">
+    <span class="lbl">2. Пакетная загрузка фото (выберите сразу до 50 штук):</span>
+    <select id="uploadCharSel"></select>
+    <input type="file" id="cFiles" accept="image/*" multiple>
+    <button class="orange" onclick="batchUploadPhotos()">Загрузить и разобрать через ИИ</button>
   </div>
   <div id="charList"></div>
 </div>
+
 <div id="story" class="panel">
   <div class="card">
-    <span class="lbl">1. Общий сюжет (.docx / .txt или ручной ввод):</span>
+    <span class="lbl">1. Общий сюжет (.docx / .txt или правка):</span>
     <input type="file" id="docFile" accept=".docx,.txt" onchange="readDocFile(this)">
     <textarea id="fullStory" rows="7" placeholder="Общий текст сюжета..."></textarea>
     <button class="green" onclick="saveFullStory()">Сохранить общий сюжет</button>
-    <button class="orange" onclick="grabSelection()">Взять выделенный фрагмент в сцену</button>
-  </div>
-  <div class="card">
-    <span class="lbl">2. Создание сцены:</span>
-    <input id="sTitle" placeholder="Название / Номер сцены">
-    <textarea id="sAction" rows="3" placeholder="Суть действия и локация"></textarea>
-    <select id="sChar"></select>
-    <input id="sState" placeholder="Возраст и состояние героя">
-    <button onclick="addScene()">Добавить сцену в таймлайн</button>
+    <button class="orange" onclick="aiAnalyzeFragment()">Разобрать выделенный фрагмент через ИИ → В сборку</button>
   </div>
   <div id="sceneList"></div>
 </div>
+
 <div id="cfg" class="panel">
   <div class="card">
-    <input id="ghToken" type="password" placeholder="Вставьте токен github_pat_...">
-    <textarea id="ghAnchor" rows="2" placeholder="Базовый стиль (хвост промта)"></textarea>
+    <span class="lbl">Токен GitHub (github_pat_...):</span>
+    <input id="ghToken" type="password" placeholder="github_pat_...">
+    <span class="lbl">API-ключ VseGPT (sk-or-vv-...):</span>
+    <input id="aiToken" type="password" placeholder="sk-or-vv-...">
+    <span class="lbl">Базовый стиль (хвост промта):</span>
+    <textarea id="ghAnchor" rows="2"></textarea>
     <button class="green" onclick="saveCfg()">Сохранить настройки</button>
   </div>
 </div>
