@@ -40,9 +40,7 @@ async function loadDB() {
     document.getElementById('fullStory').value = db.full_story;
     renderAll();
     setStatus('База синхронизирована', false);
-  } catch (e) {
-    setStatus('Введите токен во вкладке "Ключ"', true);
-  }
+  } catch (e) { setStatus('Введите токен во вкладке "Ключ"', true); }
 }
 
 async function saveDB() {
@@ -75,28 +73,51 @@ async function saveCfg() {
   await saveDB();
 }
 
-function readDocFile(input) {
+async function extractDocxText(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  let pos = 0;
+  while (pos < bytes.length - 30) {
+    if (view.getUint32(pos, true) === 0x04034b50) {
+      const comp = view.getUint16(pos + 8, true);
+      const cSize = view.getUint32(pos + 18, true);
+      const nLen = view.getUint16(pos + 26, true);
+      const eLen = view.getUint16(pos + 28, true);
+      const name = new TextDecoder().decode(bytes.slice(pos + 30, pos + 30 + nLen));
+      const start = pos + 30 + nLen + eLen;
+      if (name === 'word/document.xml') {
+        let raw = bytes.slice(start, start + cSize);
+        if (comp === 8) {
+          const ds = new DecompressionStream('deflate-raw');
+          const writer = ds.writable.getWriter();
+          writer.write(raw);
+          writer.close();
+          raw = new Uint8Array(await new Response(ds.readable).arrayBuffer());
+        }
+        const xml = new TextDecoder().decode(raw);
+        const doc = new DOMParser().parseFromString(xml, 'text/xml');
+        const paras = Array.from(doc.getElementsByTagName('w:p'));
+        return paras.map(p => Array.from(p.getElementsByTagName('w:t')).map(t => t.textContent).join('')).join('\n');
+      }
+      pos = start + cSize;
+    } else { pos++; }
+  }
+  throw new Error('XML not found');
+}
+
+async function readDocFile(input) {
   const file = input.files[0];
   if (!file) return;
   setStatus('Чтение файла...', false);
-  const reader = new FileReader();
-  if (file.name.endsWith('.txt')) {
-    reader.onload = () => {
-      document.getElementById('fullStory').value = reader.result;
-      setStatus('Файл прочитан! Нажмите "Сохранить общий сюжет"', false);
-    };
-    reader.readAsText(file);
-  } else if (file.name.endsWith('.docx')) {
-    reader.onload = (e) => {
-      mammoth.extractRawText({ arrayBuffer: e.target.result })
-        .then(res => {
-          document.getElementById('fullStory').value = res.value;
-          setStatus('Word прочитан! Нажмите "Сохранить общий сюжет"', false);
-        })
-        .catch(() => setStatus('Ошибка чтения .docx', true));
-    };
-    reader.readAsArrayBuffer(file);
-  } else { setStatus('Поддерживаются только .docx и .txt', true); }
+  try {
+    if (file.name.endsWith('.txt')) {
+      document.getElementById('fullStory').value = await file.text();
+    } else if (file.name.endsWith('.docx')) {
+      const buf = await file.arrayBuffer();
+      document.getElementById('fullStory').value = await extractDocxText(buf);
+    } else { return setStatus('Нужен файл .docx или .txt', true); }
+    setStatus('Текст загружен! Нажмите "Сохранить общий сюжет"', false);
+  } catch (e) { setStatus('Ошибка чтения файла: ' + e.message, true); }
 }
 
 async function saveFullStory() {
@@ -165,7 +186,6 @@ function renderAll() {
     cList.innerHTML += '<div class="card"><b>' + c.name + '</b><br><small>' + c.base + '</small>' + (c.photo ? '<img src="' + c.photo + '">' : '') + '</div>';
     sChar.innerHTML += '<option value="' + c.id + '">' + c.name + '</option>';
   });
-
   const sList = document.getElementById('sceneList');
   const selScene = document.getElementById('selScene');
   sList.innerHTML = '';
