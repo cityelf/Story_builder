@@ -267,3 +267,75 @@ window.buildPrompt = async () => {
 window.copyText = (id) => { const el = document.getElementById(id); el.select(); navigator.clipboard.writeText(el.value); setStatus('Скопировано!', false); };
 window.initBooks = async () => { window.renderBooksAndScenes(); if (window.db.books.length > 0) { document.getElementById('bookPartSel').value = 0; await window.loadBookPart(); } };
 window.initBooks();
+
+window.FALLBACK_MODELS = ['google/gemini-2.5-flash', 'openai/gpt-4o', 'x-ai/grok-2-vision-1212', 'mistralai/pixtral-large-2411', 'qwen/qwen-2.5-vl-72b-instruct'];
+
+(async () => {
+  try {
+    const d = await (await fetch('https://vsegpt.ru')).json();
+    if (d?.data) {
+      let dl = document.getElementById('vseModels');
+      if (!dl) { dl = document.createElement('datalist'); dl.id = 'vseModels'; document.body.appendChild(dl); }
+      document.getElementById('aiModel').setAttribute('list', 'vseModels');
+      dl.innerHTML = d.data.map(m => `<option value="${m.id}">`).join('');
+    }
+  } catch (e) {}
+})();
+
+window.callAI = async (messages) => {
+  const key = localStorage.getItem('ai_token') || '';
+  if (!key) throw new Error('Нет ключа VseGPT');
+  const first = document.getElementById('aiModel').value.trim();
+  const chain = [...new Set([first, ...window.FALLBACK_MODELS].filter(Boolean))];
+  let lastErr = '';
+  for (let i = 0; i < chain.length; i++) {
+    const m = chain[i];
+    try {
+      const r = await fetch(AI_URL, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: m, messages, temperature: 0.2 })
+      });
+      const d = await r.json();
+      window.checkBalance();
+      if (!d.choices) throw new Error(d.error ? d.error.message : 'Ошибка API');
+      const txt = d.choices[0].message.content || '';
+      if (/^(i['’]m sorry|sorry, i|i cannot|as an ai|i am unable)/i.test(txt.trim())) throw new Error('Фильтр цензуры');
+      document.getElementById('aiModel').value = m;
+      localStorage.setItem('ai_model', m);
+      return txt;
+    } catch (e) {
+      lastErr = `${m}: ${e.message}`;
+      if (i < chain.length - 1) setStatus(`Фильтр/сбой (${m}), пробую ${chain[i + 1]}...`, true);
+    }
+  }
+  throw new Error('Все модели отказали. ' + lastErr);
+};
+
+window.uploadNewBookPart = async (input) => {
+  const f = input.files[0]; if (!f) return;
+  setStatus('Чтение и нарезка книги...', false);
+  try {
+    const full = f.name.endsWith('.docx') ? await window.extractDocx(await f.arrayBuffer()) : await f.text();
+    const tIn = document.getElementById('newPartTitle'), baseTitle = (tIn && tIn.value.trim()) || f.name.replace(/\.(docx|txt)$/i, '');
+    const chunks = [];
+    for (let pos = 0; pos < full.length;) {
+      let end = Math.min(pos + 150000, full.length);
+      if (end < full.length) { const nl = full.lastIndexOf('\n', end); if (nl > pos + 50000) end = nl; }
+      chunks.push(full.slice(pos, end)); pos = end;
+    }
+    for (let i = 0; i < chunks.length; i++) {
+      const title = chunks.length > 1 ? `${baseTitle} (${i + 1}/${chunks.length})` : baseTitle;
+      setStatus(`Сохранение в сейф: ${title}...`, false);
+      const fName = `books/part_${Date.now()}_${i + 1}.txt`, content = btoa(unescape(encodeURIComponent(chunks[i])));
+      const up = await (await fetch(window.DATA_BASE + fName, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'part', content }) })).json();
+      if (!up.content) throw new Error(up.message || 'Ошибка записи');
+      window.db.books.push({ id: Date.now() + i, title, file: fName });
+      if (i === chunks.length - 1) window.partSha = up.content.sha;
+    }
+    if (tIn) tIn.value = ''; input.value = ''; await window.saveDB();
+    document.getElementById('bookPartSel').value = window.db.books.length - 1;
+    document.getElementById('fullStory').value = chunks[chunks.length - 1]; window.buildToc();
+    setStatus(`Готово! Загружено частей: ${chunks.length}`, false);
+  } catch (e) { setStatus('Ошибка: ' + e.message, true); }
+};
