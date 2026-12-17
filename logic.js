@@ -1148,3 +1148,134 @@ window.renderAll = () => {
   if (window.renderBooksAndScenes) window.renderBooksAndScenes();
 };
 window.renderAll();
+
+window.sceneCast = [];
+
+(() => {
+  const mb = document.getElementById('manBox');
+  if (mb && !document.getElementById('btnAddCast')) {
+    document.getElementById('manSafeFraming').insertAdjacentHTML('afterend', `
+      <button type="button" id="btnAddCast" onclick="addHeroToCast()" style="background:#5e35b1;">+ Добавить героя в кадр (мульти-сборка)</button>
+      <div id="castListBox"></div>`);
+  }
+  const copyBtn = document.querySelector('#gen button.green');
+  if (copyBtn && !document.getElementById('btnDlPack')) {
+    copyBtn.insertAdjacentHTML('afterend', `
+      <button type="button" id="btnDlPack" class="orange" onclick="downloadPromptAndRefs()">Скачать промт (.txt) + все фото сцены</button>`);
+  }
+})();
+
+window.updateManVariants = () => {
+  const ch = window.db.characters.find(c => c.id == document.getElementById('manChar').value);
+  const vSel = document.getElementById('manVar');
+  vSel.innerHTML = '<option value="">-- Выберите возраст и вариант --</option>';
+  if (!ch) return;
+  if (ch.abs_prompt || ch.base) {
+    vSel.innerHTML += `<option value="-1|abs">Абсолютные черты (не зависят от возраста — для генерации фото)</option>`;
+  }
+  ch.photos.forEach((p, i) => {
+    if (p.body_prompt) vSel.innerHTML += `<option value="${i}|body">${p.age} лет — Фигура, лицо и родинки/шрамы (без одежды)</option>`;
+    if (p.nude_prompt) vSel.innerHTML += `<option value="${i}|nude">${p.age} лет — Художественная нагота (без одежды)</option>`;
+    if (p.full_prompt) vSel.innerHTML += `<option value="${i}|full">${p.age} лет — Внешность + родная одежда с фото</option>`;
+    if (!p.body_prompt && !p.nude_prompt && !p.full_prompt) vSel.innerHTML += `<option value="${i}|desc">${p.age} лет — Стандартное описание</option>`;
+  });
+  window.buildManualPrompt();
+};
+
+window.buildHeroChunk = () => {
+  const ch = window.db.characters.find(c => c.id == document.getElementById('manChar').value);
+  const vVal = document.getElementById('manVar').value;
+  if (!ch || !vVal) return null;
+  const [pIdxStr, type] = vVal.split('|'), pIdx = Number(pIdxStr);
+  const p = pIdx >= 0 ? ch.photos[pIdx] : null;
+  let txt = type === 'abs' ? (ch.abs_prompt || ch.base || '') :
+            type === 'body' ? p.body_prompt :
+            type === 'nude' ? p.nude_prompt :
+            type === 'full' ? p.full_prompt : (p?.desc || ch.base || '');
+  const oIdx = document.getElementById('manOutfit').value;
+  let outLabel = '';
+  if (oIdx !== '' && window.db.outfits?.[oIdx]) {
+    outLabel = window.db.outfits[oIdx].title;
+    txt += ', STRICT OUTFIT OVERRIDE: Completely ignore, remove, and replace any clothing shown in the reference photo; do NOT layer garments. The character wears exclusively: ' + window.db.outfits[oIdx].prompt;
+  }
+  const safe = document.getElementById('manSafeFraming')?.value;
+  if (safe === 'safe_unclothed') {
+    txt += ', COMPOSITION RULE: Character is completely unclothed with bare shoulders/back/skin (NO clothing), framed via close-up, back/shoulders angle, or natural shadow/foreground occlusion so ZERO explicit intimate body parts appear.';
+  }
+  return {
+    name: ch.name,
+    age: p ? p.age : 'база',
+    label: `${ch.name} (${p ? p.age + ' л.' : 'абс. черты'}${outLabel ? ', ' + outLabel : ''}${safe ? ', без интим. зон' : ''})`,
+    prompt: `[CHARACTER: ${ch.name}] ${txt}`,
+    file: p ? p.file : ''
+  };
+};
+
+window.addHeroToCast = () => {
+  const item = window.buildHeroChunk();
+  if (!item) return alert('Сначала выберите героя и вариант его внешности');
+  window.sceneCast.push(item);
+  window.renderCastList();
+  window.buildManualPrompt();
+};
+
+window.removeCastItem = (idx) => {
+  window.sceneCast.splice(idx, 1);
+  window.renderCastList();
+  window.buildManualPrompt();
+};
+
+window.renderCastList = () => {
+  const box = document.getElementById('castListBox');
+  if (!box) return;
+  if (!window.sceneCast.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div style="margin:6px 0;font-size:13px;color:#90caf9;"><b>В кадре (${window.sceneCast.length}):</b></div>` +
+    window.sceneCast.map((c, i) => `<div style="display:flex;justify-content:space-between;align-items:center;background:#252525;padding:6px 8px;border-radius:4px;margin-bottom:4px;font-size:13px;"><span>${i + 1}. ${c.label}</span><button type="button" onclick="removeCastItem(${i})" style="width:auto;padding:2px 8px;margin:0;background:#c62828;font-size:12px;">✕</button></div>`).join('');
+};
+
+window.buildManualPrompt = async () => {
+  const list = window.sceneCast.length ? window.sceneCast : (window.buildHeroChunk() ? [window.buildHeroChunk()] : []);
+  const g = window.db.groups?.[document.getElementById('manGroup')?.value];
+  const gMode = document.getElementById('manGroupMode')?.value || 'full';
+  const act = document.getElementById('manAction').value.trim();
+  const anchor = window.db.settings.style_anchor || '';
+  if (!list.length && !g) return;
+
+  let parts = list.map(x => x.prompt);
+  if (g) {
+    parts.push((gMode === 'scale' && g.scale_prompt) ? ('PROPORTIONS & AGE SCALE REFERENCE ONLY (ignore reference clothes/poses): ' + g.scale_prompt) : g.prompt);
+  }
+  if (act) parts.push(act);
+  if (anchor) parts.push(anchor);
+  document.getElementById('outPrompt').value = parts.filter(Boolean).join(', ');
+
+  const linksDiv = document.getElementById('photoLinks');
+  linksDiv.innerHTML = '';
+  const allRefs = [...list.filter(x => x.file), ...(g ? [{ name: 'Группа: ' + g.title, age: '', file: g.file }] : [])];
+  window.currentActiveRefs = allRefs;
+  for (let i = 0; i < allRefs.length; i++) {
+    const r = allRefs[i];
+    linksDiv.innerHTML += `<div class="card"><b>${r.name}</b> ${r.age ? '(~' + r.age + ' л.)' : ''}:<br><img id="mRef_${i}" style="max-width:120px;border-radius:6px;margin:8px 0;display:block;"><button type="button" onclick="downloadPrivatePhoto('${r.file}')">Скачать референс</button></div>`;
+    try { document.getElementById(`mRef_${i}`).src = await window.getPrivImg(r.file); } catch (e) {}
+  }
+};
+
+window.buildGroupPrompt = () => window.buildManualPrompt();
+
+window.downloadPromptAndRefs = async () => {
+  const txt = document.getElementById('outPrompt').value.trim();
+  if (!txt) return alert('Сначала соберите промт');
+  setStatus('Формирование файла промта и скачивание фото...', false);
+  const blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `prompt_${Date.now().toString().slice(-5)}.txt`;
+  a.click();
+
+  const refs = window.currentActiveRefs || [];
+  for (let i = 0; i < refs.length; i++) {
+    await new Promise(r => setTimeout(r, 400));
+    await window.downloadPrivatePhoto(refs[i].file);
+  }
+  setStatus(`Скачан .txt и референсов: ${refs.length}`, false);
+};
