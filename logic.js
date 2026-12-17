@@ -1622,3 +1622,122 @@ window.buildToc = () => {
   window.tocItems.forEach((it, i) => { sel.innerHTML += `<option value="${i}">${it.title}</option>`; });
 };
 window.buildToc();
+
+(() => {
+  const chPanel = document.getElementById('chars');
+  if (chPanel && !document.getElementById('bookScanBox')) {
+    chPanel.insertAdjacentHTML('afterbegin', `
+      <div class="card" id="bookScanBox" style="border-color:#2e7d32;">
+        <span class="lbl">Собрать каноничные промты героев чисто по тексту книги:</span>
+        <input id="bookCharsInp" placeholder="Имена через запятую (напр. Наталья, Николай, Маша)">
+        <button class="green" onclick="scanBookCharacters()">Пройти по книге и собрать канон</button>
+      </div>`);
+  }
+})();
+
+window.copyBookPrompt = (cid) => {
+  const c = window.db.characters.find(x => x.id == cid);
+  if (!c?.book_prompt) return alert('Канон по книге еще не собран');
+  navigator.clipboard.writeText(c.book_prompt);
+  setStatus('Каноничный промт по книге скопирован!', false);
+};
+
+window.scanBookCharacters = async () => {
+  if (!window.db.books?.length) return alert('Сначала загрузите книгу во вкладке Сюжет');
+  const rawNames = document.getElementById('bookCharsInp').value.split(',').map(s => s.trim()).filter(Boolean);
+  if (!rawNames.length) return alert('Введите хотя бы одно имя героя');
+  const key = localStorage.getItem('ai_token') || '';
+  if (!key) return alert('Нет ключа VseGPT');
+
+  let acc = {};
+  rawNames.forEach(n => acc[n] = '');
+
+  for (let i = 0; i < window.db.books.length; i++) {
+    const b = window.db.books[i];
+    setStatus(`Чтение книги (${i + 1}/${window.db.books.length}): "${b.title}"...`, false);
+    try {
+      const m = await window.fetchMeta(b.file);
+      const text = decodeURIComponent(escape(atob(m.content)));
+      const prompt = `Analyze this book excerpt and extract ONLY canonical physical appearance details explicitly described in the text for these characters: ${JSON.stringify(rawNames)}.
+Previous accumulated canonical profiles: ${JSON.stringify(acc)}.
+Rules: Strict literal accuracy from the book text ONLY (face, eyes, hair, height, build, scars/moles, age traits, and canonical signature look). Do NOT invent details not in text. Merge new findings with previous notes.
+Reply STRICTLY in valid JSON where keys are the exact character names and values are detailed English photorealistic character prompts (1000-1400 chars each).`;
+
+      let resTxt = '';
+      for (const model of ['google/gemini-2.5-flash', 'openai/gpt-4.1', 'google/gemini-2.5-pro']) {
+        const r = await fetch(AI_URL, {
+          method: 'POST',
+          headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt + '\n\nBook text:\n' + text }], temperature: 0.1 })
+        });
+        const d = await r.json();
+        window.checkBalance();
+        if (d.choices?.[0]?.message?.content) { resTxt = d.choices[0].message.content; break; }
+      }
+      if (!resTxt) throw new Error('Не удалось прочитать часть ' + (i + 1));
+      const parsed = JSON.parse(resTxt.replace(/`{3}json|`{3}/g, '').trim());
+      rawNames.forEach(n => { if (parsed[n]) acc[n] = parsed[n]; });
+    } catch (e) { setStatus(`Сбой на части ${i + 1}: ${e.message}`, true); return; }
+  }
+
+  rawNames.forEach((n, idx) => {
+    if (!acc[n]) return;
+    let ch = window.db.characters.find(c => c.name.toLowerCase() === n.toLowerCase());
+    if (!ch) {
+      ch = { id: Date.now() + idx, name: n, base: '', abs_prompt: '', book_prompt: acc[n], photos: [] };
+      window.db.characters.push(ch);
+    } else {
+      ch.book_prompt = acc[n];
+    }
+  });
+  document.getElementById('bookCharsInp').value = '';
+  await window.saveDB();
+  setStatus('Каноничные образы по книге сохранены!', false);
+};
+
+const origRenderCanon = window.renderAll;
+window.renderAll = () => {
+  if (origRenderCanon) origRenderCanon();
+  const cList = document.getElementById('charList');
+  if (!cList) return;
+  window.db.characters.forEach(c => {
+    if (c.book_prompt) {
+      const card = Array.from(cList.children).find(el => el.querySelector('b')?.textContent === c.name);
+      if (card && !card.querySelector('.canon-blk')) {
+        card.insertAdjacentHTML('beforeend', `<div class="canon-blk" style="margin-top:8px;padding-top:6px;border-top:1px solid #333;"><small style="color:#a5d6a7;"><b>Канон по книге:</b> ${c.book_prompt}</small><button style="margin-top:4px;padding:6px;font-size:13px;background:#2e7d32;" onclick="copyBookPrompt(${c.id})">Скопировать канон по книге</button></div>`);
+      }
+    }
+  });
+};
+
+const origUpdVarCanon = window.updateManVariants;
+window.updateManVariants = () => {
+  if (origUpdVarCanon) origUpdVarCanon();
+  const ch = window.db.characters.find(c => c.id == document.getElementById('manChar').value);
+  const vSel = document.getElementById('manVar');
+  if (ch?.book_prompt && vSel && !Array.from(vSel.options).some(o => o.value === '-2|book')) {
+    vSel.insertAdjacentHTML('beforeend', `<option value="-2|book">Каноничный образ по книге (без фото)</option>`);
+  }
+};
+
+const origHeroChunk = window.buildHeroChunk;
+window.buildHeroChunk = () => {
+  const ch = window.db.characters.find(c => c.id == document.getElementById('manChar').value);
+  const vVal = document.getElementById('manVar').value;
+  if (ch && vVal === '-2|book') {
+    let txt = ch.book_prompt || '';
+    const oIdx = document.getElementById('manOutfit').value;
+    let outLabel = '';
+    if (oIdx !== '' && window.db.outfits?.[oIdx]) {
+      outLabel = window.db.outfits[oIdx].title;
+      txt += ', STRICT OUTFIT OVERRIDE: Completely ignore any clothing mentioned in the character description; do NOT layer garments. The character wears exclusively: ' + window.db.outfits[oIdx].prompt;
+    }
+    const safe = document.getElementById('manSafeFraming')?.value;
+    if (safe === 'safe_unclothed') {
+      txt += ', COMPOSITION RULE: Character is completely unclothed with bare shoulders/back/skin (NO clothing), framed via close-up, back/shoulders angle, or natural shadow/foreground occlusion so ZERO explicit intimate body parts appear.';
+    }
+    return { name: ch.name, age: 'канон', label: `${ch.name} (канон по книге${outLabel ? ', ' + outLabel : ''})`, prompt: `[CHARACTER: ${ch.name}] ${txt}`, file: '' };
+  }
+  return origHeroChunk ? origHeroChunk() : null;
+};
+window.renderAll();
