@@ -148,3 +148,122 @@ window.renderAll = () => {
   if (window.renderBooksAndScenes) window.renderBooksAndScenes();
 };
 window.renderAll();
+
+window.partSha = ''; window.tocItems = [];
+if ((localStorage.getItem('ai_model') || '').includes('mini')) {
+  localStorage.setItem('ai_model', 'openai/gpt-4o');
+  document.getElementById('aiModel').value = 'openai/gpt-4o';
+}
+window.extractDocx = async (buf) => {
+  const b = new Uint8Array(buf), v = new DataView(buf); let p = 0;
+  while (p < b.length - 30) {
+    if (v.getUint32(p, true) === 0x04034b50) {
+      const comp = v.getUint16(p + 8, true), cs = v.getUint32(p + 18, true), nl = v.getUint16(p + 26, true), el = v.getUint16(p + 28, true);
+      const name = new TextDecoder().decode(b.slice(p + 30, p + 30 + nl)), st = p + 30 + nl + el;
+      if (name === 'word/document.xml') {
+        let raw = b.slice(st, st + cs);
+        if (comp === 8) { const ds = new DecompressionStream('deflate-raw'), w = ds.writable.getWriter(); w.write(raw); w.close(); raw = new Uint8Array(await new Response(ds.readable).arrayBuffer()); }
+        const doc = new DOMParser().parseFromString(new TextDecoder().decode(raw), 'text/xml');
+        return Array.from(doc.getElementsByTagName('w:p')).map(x => Array.from(x.getElementsByTagName('w:t')).map(t => t.textContent).join('')).join('\n');
+      }
+      p = st + cs;
+    } else p++;
+  }
+  throw new Error('XML not found');
+};
+window.uploadNewBookPart = async (input) => {
+  const f = input.files[0]; if (!f) return;
+  setStatus('Загрузка части книги...', false);
+  try {
+    const text = f.name.endsWith('.docx') ? await window.extractDocx(await f.arrayBuffer()) : await f.text();
+    const tIn = document.getElementById('newPartTitle'), title = (tIn && tIn.value.trim()) || f.name.replace(/\.(docx|txt)$/i, '');
+    const fName = 'books/part_' + Date.now() + '.txt', content = btoa(unescape(encodeURIComponent(text)));
+    const up = await (await fetch(window.DATA_BASE + fName, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'part', content }) })).json();
+    if (!up.content) throw new Error(up.message || 'Ошибка записи');
+    window.db.books.push({ id: Date.now(), title, file: fName });
+    if (tIn) tIn.value = ''; input.value = ''; await window.saveDB();
+    document.getElementById('bookPartSel').value = window.db.books.length - 1; window.partSha = up.content.sha;
+    document.getElementById('fullStory').value = text; window.buildToc(); setStatus('Часть "' + title + '" в сейфе!', false);
+  } catch (e) { setStatus('Ошибка: ' + e.message, true); }
+};
+window.loadBookPart = async () => {
+  const sel = document.getElementById('bookPartSel'); if (!sel || sel.value === '' || !window.db.books[sel.value]) return;
+  try {
+    const m = await window.fetchMeta(window.db.books[sel.value].file); window.partSha = m.sha;
+    document.getElementById('fullStory').value = decodeURIComponent(escape(atob(m.content))); window.buildToc();
+    setStatus('Открыта: ' + window.db.books[sel.value].title, false);
+  } catch (e) { setStatus('Ошибка чтения: ' + e.message, true); }
+};
+window.saveFullStory = async () => {
+  const sel = document.getElementById('bookPartSel'); if (!sel || sel.value === '' || !window.db.books[sel.value]) return alert('Сначала загрузите часть книги');
+  setStatus('Сохранение...', false);
+  const content = btoa(unescape(encodeURIComponent(document.getElementById('fullStory').value)));
+  const d = await (await fetch(window.DATA_BASE + window.db.books[sel.value].file, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'upd', content, sha: window.partSha }) })).json();
+  if (d.content) { window.partSha = d.content.sha; window.buildToc(); setStatus('Сохранено!', false); }
+};
+window.buildToc = () => {
+  const txt = document.getElementById('fullStory').value, sel = document.getElementById('tocSelect'); if (!sel) return;
+  window.tocItems = []; sel.innerHTML = '<option value="">-- Переход по главам --</option>'; if (!txt) return;
+  let pos = 0;
+  txt.split('\n').forEach(line => {
+    const tr = line.trim(), isToc = /\.{3,}/.test(tr) || /\d+$/.test(tr);
+    if (!isToc && tr.length > 0 && tr.length < 75 && (/^(глава|часть|пролог|эпилог|акт|сцена|\d+[\.\)])/i.test(tr) || (tr.length > 3 && tr === tr.toUpperCase()))) window.tocItems.push({ title: tr, pos });
+    pos += line.length + 1;
+  });
+  if (window.tocItems.length < 2) { window.tocItems = []; for (let i = 0; i < txt.length; i += 2000) window.tocItems.push({ title: `Блок ${Math.floor(i / 2000) + 1}: ${txt.slice(i, i + 45).replace(/\s+/g, ' ')}...`, pos: i }); }
+  window.tocItems.forEach((it, i) => { sel.innerHTML += `<option value="${i}">${it.title}</option>`; });
+};
+function selPara(pos, cnt = 1) {
+  const ta = document.getElementById('fullStory'), txt = ta.value;
+  let s = txt.lastIndexOf('\n', pos); s = s === -1 ? 0 : s + 1; let e = pos;
+  for (let i = 0; i < cnt; i++) { const n = txt.indexOf('\n', e + 1); if (n === -1) { e = txt.length; break; } e = n; }
+  ta.focus(); ta.setSelectionRange(s, e); ta.scrollTop = ta.scrollHeight * (s / Math.max(1, txt.length)) - 60;
+}
+window.jumpToToc = () => { const i = document.getElementById('tocSelect').value; if (i !== '') selPara(window.tocItems[i].pos, 3); };
+window.findInStory = async () => {
+  const q = document.getElementById('searchBox').value.trim().toLowerCase(); if (!q) return alert('Введите слово');
+  const ta = document.getElementById('fullStory'), txt = ta.value.toLowerCase();
+  let f = txt.indexOf(q, ta.selectionEnd); if (f === -1) f = txt.indexOf(q, 0);
+  if (f !== -1) { selPara(f, 1); return setStatus('Найдено!', false); }
+  if (window.db.books.length > 1 && confirm('Искать в остальных частях книги?')) {
+    const cur = Number(document.getElementById('bookPartSel').value);
+    for (let i = 0; i < window.db.books.length; i++) {
+      if (i === cur) continue;
+      try {
+        const m = await window.fetchMeta(window.db.books[i].file), pTxt = decodeURIComponent(escape(atob(m.content))), pf = pTxt.toLowerCase().indexOf(q);
+        if (pf !== -1) { document.getElementById('bookPartSel').value = i; window.partSha = m.sha; ta.value = pTxt; window.buildToc(); selPara(pf, 1); return setStatus(`Найдено в "${window.db.books[i].title}"!`, false); }
+      } catch (e) {}
+    }
+  }
+  setStatus('Не найдено', true);
+};
+window.aiAnalyzeFragment = async () => {
+  const ta = document.getElementById('fullStory'), sel = ta.value.substring(ta.selectionStart, ta.selectionEnd).trim();
+  if (!sel) return alert('Выделите фрагмент текста!');
+  setStatus('ИИ разбирает сцену...', false);
+  try {
+    const chars = window.db.characters.map(c => ({ name: c.name, base: c.base, photos: c.photos.map(p => ({ age: p.age, desc: p.desc, file: p.file })) }));
+    const prompt = `Story fragment:\n"${sel}"\n\nCharacters DB:\n${JSON.stringify(chars)}\n\nIdentify characters, visual age/state, best matching photo file, and write English video prompt. Reply STRICTLY JSON without markdown:\n{"title":"название на русском","prompt":"English video prompt","refs":[{"charName":"name","age":number,"file":"exact file from DB"}]}`;
+    const p = JSON.parse((await window.callAI([{ role: 'user', content: prompt }])).replace(/```json|```/g, '').trim());
+    window.db.timeline.push({ id: Date.now(), title: p.title || 'Сцена', prompt: p.prompt, refs: p.refs || [] });
+    await window.saveDB(); document.getElementById('selScene').value = window.db.timeline.length - 1; window.buildPrompt(); showTab('gen', document.querySelectorAll('.tab')[0]);
+  } catch (e) { setStatus('Ошибка ИИ: ' + e.message, true); }
+};
+window.renderBooksAndScenes = () => {
+  const bSel = document.getElementById('bookPartSel');
+  if (bSel) { const cur = bSel.value; bSel.innerHTML = window.db.books.length ? '' : '<option value="">-- Нет частей --</option>'; window.db.books.forEach((b, i) => bSel.innerHTML += `<option value="${i}">${b.title}</option>`); if (cur !== '' && window.db.books[cur]) bSel.value = cur; }
+  const sList = document.getElementById('sceneList'), selScene = document.getElementById('selScene');
+  if (sList && selScene) { sList.innerHTML = ''; selScene.innerHTML = '<option value="">-- Выберите сцену --</option>'; window.db.timeline.forEach((s, i) => { sList.innerHTML += `<div class="card"><b>${s.title}</b><br><small>${s.prompt || s.action}</small></div>`; selScene.innerHTML += `<option value="${i}">${s.title}</option>`; }); }
+};
+window.buildPrompt = async () => {
+  const idx = document.getElementById('selScene').value, linksDiv = document.getElementById('photoLinks'); linksDiv.innerHTML = ''; if (idx === '') return;
+  const s = window.db.timeline[idx], anchor = window.db.settings.style_anchor ? ', ' + window.db.settings.style_anchor : '';
+  document.getElementById('outPrompt').value = (s.prompt || s.action || '') + anchor;
+  if (s.refs) for (let i = 0; i < s.refs.length; i++) if (s.refs[i].file) {
+    linksDiv.innerHTML += `<div class="card"><b>${s.refs[i].charName}</b> (~${s.refs[i].age} лет):<br><img id="refImg_${i}" style="max-width:120px;border-radius:6px;margin:8px 0;display:block;"><button onclick="downloadPrivatePhoto('${s.refs[i].file}')">Скачать референс</button></div>`;
+    try { document.getElementById(`refImg_${i}`).src = await window.getPrivImg(s.refs[i].file); } catch (e) {}
+  }
+};
+window.copyText = (id) => { const el = document.getElementById(id); el.select(); navigator.clipboard.writeText(el.value); setStatus('Скопировано!', false); };
+window.initBooks = async () => { window.renderBooksAndScenes(); if (window.db.books.length > 0) { document.getElementById('bookPartSel').value = 0; await window.loadBookPart(); } };
+window.initBooks();
