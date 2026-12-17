@@ -539,3 +539,114 @@ window.renderAll = () => {
   }
 };
 window.bootApp();
+
+(() => {
+  const uSel = document.getElementById('uploadCharSel');
+  if (uSel && uSel.options[0]) uSel.options[0].textContent = '-- Автоопределение по фото (или выберите подсказку) --';
+})();
+
+window.batchUploadPhotos = async () => {
+  const files = document.getElementById('cFiles').files;
+  if (!files.length) return alert('Выберите хотя бы одно фото');
+  const hintCid = document.getElementById('uploadCharSel').value;
+  window.uploadQueue = Array.from(files).map(f => ({ hintCid, file: f }));
+  document.getElementById('cFiles').value = '';
+  window.processNextPhoto();
+};
+
+window.cropPerson = (dataUrl, box) => new Promise(res => {
+  if (!Array.isArray(box) || box.length !== 4) return res(dataUrl);
+  const img = new Image();
+  img.onload = () => {
+    const [y1, x1, y2, x2] = box.map(v => Math.max(0, Math.min(1000, Number(v) || 0)));
+    const sx = (x1 / 1000) * img.width, sy = (y1 / 1000) * img.height;
+    const sw = Math.max(20, ((x2 - x1) / 1000) * img.width), sh = Math.max(20, ((y2 - y1) / 1000) * img.height);
+    const c = document.createElement('canvas'); c.width = 120; c.height = 120;
+    c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, 120, 120);
+    res(c.toDataURL('image/jpeg', 0.85));
+  };
+  img.src = dataUrl;
+});
+
+window.togglePersonChoice = (i) => {
+  const act = document.getElementById(`pAct_${i}`).value;
+  document.getElementById(`pExist_${i}`).style.display = (act === 'exist') ? 'block' : 'none';
+  document.getElementById(`pNew_${i}`).style.display = (act === 'new') ? 'block' : 'none';
+  document.getElementById(`pDetails_${i}`).style.display = (act === 'skip') ? 'none' : 'block';
+};
+
+window.processNextPhoto = async () => {
+  let box = document.getElementById('photoReviewBox');
+  if (!box) {
+    box = document.createElement('div'); box.id = 'photoReviewBox'; box.className = 'card';
+    box.style.borderColor = '#ef6c00'; document.getElementById('charList').before(box);
+  }
+  if (!window.uploadQueue.length) { box.remove(); return setStatus('Все фото разобраны!', false); }
+  const item = window.uploadQueue[0];
+  box.innerHTML = `<b>Анализ фото...</b> (в очереди: ${window.uploadQueue.length})<br><small>ИИ ищет всех людей, сверяет с базой героев и описывает внешность...</small>`;
+  setStatus('ИИ разбирает фото...', false);
+  try {
+    const dataUrl = await window.resizeImg(item.file);
+    const known = window.db.characters.map(c => ({ id: c.id, name: c.name, traits: (c.base || '').slice(0, 350) }));
+    const prompt = `Detect ALL people on this photo. Known characters DB: ${JSON.stringify(known)}. Hint character id: "${item.hintCid || ''}".
+Reply STRICTLY in valid JSON without markdown:
+{
+  "people": [
+    {
+      "box": [ymin, xmin, ymax, xmax],
+      "matched_id": number_or_null,
+      "age": number,
+      "body_prompt": "Very detailed English description (1000-1400 chars) of ONLY face, skin, eyes, hair, height/build. ZERO mention of clothes or shoes.",
+      "full_prompt": "Very detailed English description (1100-1500 chars) combining exact face/build PLUS all clothing and footwear.",
+      "outfit_title": "Название одежды на русском",
+      "outfit_prompt": "Detailed English description (300-500 chars) of ONLY clothing and footwear."
+    }
+  ],
+  "group_prompt": "If 2+ people: detailed English description (1000-1500 chars) of the whole group scene, emphasizing exact relative heights, body size differences, age gaps, positions, and outfits. Empty string if 1 person."
+}`;
+    const raw = await window.callAI([{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUrl } }] }]);
+    const info = JSON.parse(raw.replace(/```json|```/g, '').trim());
+    if (!info.people || !info.people.length) throw new Error('Люди на фото не найдены');
+    window.curReview = { dataUrl, info };
+
+    let html = `<b>Найдено людей на фото: ${info.people.length}</b><img src="${dataUrl}" style="max-width:100%;max-height:180px;border-radius:6px;margin:8px 0;display:block;">`;
+    for (let i = 0; i < info.people.length; i++) {
+      const p = info.people[i];
+      const thumb = await window.cropPerson(dataUrl, p.box);
+      const mChar = window.db.characters.find(c => c.id == p.matched_id);
+      const charOpts = window.db.characters.map(c => `<option value="${c.id}" ${c.id == p.matched_id ? 'selected' : ''}>${c.name}</option>`).join('');
+      html += `<div style="border:1px solid #444;padding:8px;border-radius:6px;margin-bottom:8px;background:#161616;">
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
+          <img src="${thumb}" style="width:54px;height:54px;object-fit:cover;border-radius:4px;">
+          <div><b>Человек #${i + 1}</b><br><small style="color:#90caf9;">${mChar ? 'Опознан: ' + mChar.name : 'Не опознан в базе'}</small></div>
+        </div>
+        <select id="pAct_${i}" onchange="togglePersonChoice(${i})">
+          ${mChar ? `<option value="yes" selected>Да, это ${mChar.name}</option>` : ''}
+          <option value="exist" ${!mChar && window.db.characters.length ? 'selected' : ''}>Нет — выбрать из имеющихся</option>
+          <option value="new" ${!mChar && !window.db.characters.length ? 'selected' : ''}>Нет — создать нового героя</option>
+          <option value="skip">Посторонний (не сохранять)</option>
+        </select>
+        <select id="pExist_${i}" style="display:${!mChar && window.db.characters.length ? 'block' : 'none'};">${charOpts}</select>
+        <input id="pNew_${i}" placeholder="Имя нового героя" style="display:${!mChar && !window.db.characters.length ? 'block' : 'none'};">
+        <div id="pDetails_${i}">
+          <span class="lbl">Возраст (можно поправить):</span>
+          <input id="pAge_${i}" type="number" value="${p.age || 25}">
+          <select id="pMode_${i}">
+            <option value="both" selected>Сохранить оба промта (без одежды и с одеждой)</option>
+            <option value="body">Только внешность (без одежды)</option>
+            <option value="full">Внешность вместе с одеждой</option>
+          </select>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;margin-bottom:6px;">
+            <input type="checkbox" id="pOutSave_${i}" checked style="width:auto;margin:0;"> В каталог одежды:
+          </label>
+          <input id="pOutTitle_${i}" value="${p.outfit_title || 'Комплект'}">
+        </div>
+      </div>`;
+    }
+    html += `<button class="green" onclick="confirmPhotoSave()">Подтвердить и сохранить</button><button onclick="skipPhotoReview()" style="background:#555;">Пропустить фото</button>`;
+    box.innerHTML = html;
+    setStatus('Проверьте каждого человека на фото', false);
+  } catch (e) {
+    box.innerHTML = `<b>Ошибка:</b> ${e.message}<br><button onclick="skipPhotoReview()">Пропустить</button>`;
+  }
+};
