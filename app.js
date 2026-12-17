@@ -15,15 +15,17 @@ function saveCfg() {
   localStorage.setItem('gh_token', document.getElementById('ghToken').value.trim());
   localStorage.setItem('ai_token', document.getElementById('aiToken').value.trim());
   localStorage.setItem('ai_model', document.getElementById('aiModel').value.trim() || 'openai/gpt-4o-mini');
-  setStatus('Ключи сохранены!', false);
+  if (window.onSaveCfg) window.onSaveCfg(); else setStatus('Ключи сохранены!', false);
 }
 async function updateRepoFile(path, newText) {
-  setStatus('Заливка ' + path + '...', false);
-  const m = await (await fetch(CODE_BASE + path + '?t=' + Date.now(), { headers: getHeaders() })).json();
-  const r = await fetch(CODE_BASE + path, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'upd', content: btoa(unescape(encodeURIComponent(newText))), sha: m.sha }) });
-  if (!r.ok) throw new Error('Ошибка GitHub: ' + r.status);
-  setStatus('Готово! Перезагрузка через 35 сек...', false);
-  setTimeout(() => location.reload(true), 35000);
+  const target = path === 'app.js' ? 'logic.js' : path;
+  setStatus('Заливка ' + target + '...', false);
+  const res = await fetch(CODE_BASE + target + '?t=' + Date.now(), { headers: getHeaders() });
+  const body = { message: 'upd', content: btoa(unescape(encodeURIComponent(newText))) };
+  if (res.ok) body.sha = (await res.json()).sha;
+  const r = await fetch(CODE_BASE + target, { method: 'PUT', headers: getHeaders(), body: JSON.stringify(body) });
+  if (!r.ok) throw new Error('GitHub ' + r.status);
+  setStatus('Готово! Перезагрузка...', false); setTimeout(() => location.reload(true), 2000);
 }
 async function pushSelfUpdate() {
   try { await updateRepoFile(document.getElementById('updTarget').value, document.getElementById('updRawCode').value.trim()); } catch (e) { setStatus(e.message, true); }
@@ -32,15 +34,22 @@ async function aiSelfUpdate() {
   const path = document.getElementById('updTarget').value, task = document.getElementById('updPrompt').value.trim();
   if (!task) return alert('Введите задачу');
   try {
-    setStatus('ИИ (gpt-4o) собирает программу...', false);
-    const m = await (await fetch(CODE_BASE + path + '?t=' + Date.now(), { headers: getHeaders() })).json();
-    const old = decodeURIComponent(escape(atob(m.content)));
-    const r = await fetch(AI_URL, { method: 'POST', headers: { 'Authorization': 'Bearer ' + localStorage.getItem('ai_token'), 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'openai/gpt-4o', messages: [{ role: 'user', content: 'Task: ' + task + '\nReturn ONLY valid complete JS code without markdown.\n\nCurrent code:\n' + old }] }) });
+    setStatus('ИИ (gpt-4o) пишет код...', false);
+    const target = path === 'app.js' ? 'logic.js' : path;
+    const res = await fetch(CODE_BASE + target + '?t=' + Date.now(), { headers: getHeaders() });
+    const old = res.ok ? decodeURIComponent(escape(atob((await res.json()).content))) : '';
+    const r = await fetch(AI_URL, { method: 'POST', headers: { 'Authorization': 'Bearer ' + localStorage.getItem('ai_token'), 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'openai/gpt-4o', messages: [{ role: 'user', content: 'Task: ' + task + '\nReturn ONLY valid complete JS/HTML code without markdown.\n\nCurrent code:\n' + old }] }) });
     const d = await r.json();
-    await updateRepoFile(path, d.choices[0].message.content.replace(/^```[a-z]*\n?|```$/gi, '').trim());
+    await updateRepoFile(target, d.choices[0].message.content.replace(/^```[a-z]*\n?|```$/gi, '').trim());
   } catch (e) { setStatus('Ошибка: ' + e.message, true); }
 }
-document.getElementById('ghToken').value = localStorage.getItem('gh_token') || '';
-document.getElementById('aiToken').value = localStorage.getItem('ai_token') || '';
-document.getElementById('aiModel').value = localStorage.getItem('ai_model') || 'openai/gpt-4o-mini';
-setStatus('Самообновление готово! Откройте вкладку Ключ', false);
+(async () => {
+  document.getElementById('ghToken').value = localStorage.getItem('gh_token') || '';
+  document.getElementById('aiToken').value = localStorage.getItem('ai_token') || '';
+  document.getElementById('aiModel').value = localStorage.getItem('ai_model') || 'openai/gpt-4o-mini';
+  try {
+    const res = await fetch(CODE_BASE + 'logic.js?t=' + Date.now(), { headers: getHeaders() });
+    if (res.ok) (new Function(decodeURIComponent(escape(atob((await res.json()).content)))))();
+    else setStatus('Ядро готово. Откройте вкладку Ключ', false);
+  } catch (e) { setStatus('Ошибка модуля: ' + e.message, true); }
+})();
