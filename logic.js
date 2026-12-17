@@ -355,3 +355,90 @@ window.uploadNewBookPart = async (input) => {
     if (d?.data) dl.innerHTML = [...new Set([...window.FALLBACK_MODELS, ...d.data.map(x => x.id)])].map(m => `<option value="${m}">`).join('');
   }).catch(() => {});
 })();
+
+window.uploadQueue = [];
+window.batchUploadPhotos = async () => {
+  const cid = document.getElementById('uploadCharSel').value, files = document.getElementById('cFiles').files;
+  if (!cid || !files.length) return alert('Выберите героя и фото');
+  window.uploadQueue = Array.from(files).map(f => ({ cid, file: f }));
+  document.getElementById('cFiles').value = '';
+  window.processNextPhoto();
+};
+
+window.processNextPhoto = async () => {
+  let box = document.getElementById('photoReviewBox');
+  if (!box) {
+    box = document.createElement('div'); box.id = 'photoReviewBox'; box.className = 'card';
+    box.style.borderColor = '#ef6c00';
+    document.getElementById('charList').before(box);
+  }
+  if (!window.uploadQueue.length) { box.remove(); return setStatus('Все фото обработаны!', false); }
+  const item = window.uploadQueue[0];
+  const ch = window.db.characters.find(c => c.id == item.cid);
+  box.innerHTML = `<b>Анализ фото для: ${ch.name}</b> (осталось в очереди: ${window.uploadQueue.length})<br><small>ИИ составляет подробные промты внешности и одежды...</small>`;
+  setStatus('ИИ анализирует внешность и гардероб...', false);
+  try {
+    const dataUrl = await window.resizeImg(item.file);
+    const prompt = `Analyze the person on this photo in extreme visual detail for AI video generation. Reply STRICTLY in valid JSON without markdown:
+{
+  "age": number,
+  "body_prompt": "Very detailed English description (1000-1400 characters) of ONLY face structure, skin texture, eyes, eyebrows, nose, lips, hair, and body physique/proportions. ZERO mention of any clothing, shoes, or accessories.",
+  "full_prompt": "Very detailed English description (1100-1500 characters) combining the exact same face/hair/physique details PLUS full description of clothing, fabrics, colors, and footwear worn on the photo.",
+  "outfit_title": "Короткое название комплекта одежды на русском (напр. Шуба и босоножки)",
+  "outfit_prompt": "Detailed English description (300-500 characters) of ONLY the clothing, outerwear, footwear, and accessories worn on the photo, without describing the person."
+}`;
+    const raw = await window.callAI([{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUrl } }] }]);
+    const info = JSON.parse(raw.replace(/```json|```/g, '').trim());
+    window.curReview = { ch, dataUrl, info };
+    box.innerHTML = `
+      <b>Проверка фото (${ch.name})</b>
+      <img src="${dataUrl}" style="max-width:120px;border-radius:6px;display:block;margin:8px 0;">
+      <span class="lbl">Возраст на фото (можно поправить):</span>
+      <input id="revAge" type="number" value="${info.age || 25}">
+      <span class="lbl">Что сохранить в базу внешности:</span>
+      <select id="revMode">
+        <option value="body">Только внешность (лицо и фигура, ни слова об одежде)</option>
+        <option value="full">Внешность вместе с одеждой</option>
+        <option value="both" selected>Оба варианта (отдельно чистая внешность и с одеждой)</option>
+      </select>
+      <label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:14px;">
+        <input type="checkbox" id="revSaveOutfit" checked style="width:auto;margin:0;"> Сохранить комплект одежды в каталог
+      </label>
+      <input id="revOutfitTitle" value="${info.outfit_title || 'Комплект одежды'}" placeholder="Название комплекта одежды">
+      <button class="green" onclick="confirmPhotoSave()">Подтвердить и сохранить</button>
+      <button onclick="skipPhotoReview()" style="background:#555;">Пропустить это фото</button>`;
+    setStatus('Проверьте параметры фото перед записью', false);
+  } catch (e) {
+    box.innerHTML = `<b>Ошибка анализа:</b> ${e.message}<br><button onclick="skipPhotoReview()">Пропустить</button>`;
+  }
+};
+
+window.skipPhotoReview = () => { window.uploadQueue.shift(); window.processNextPhoto(); };
+
+window.confirmPhotoSave = async () => {
+  const { ch, dataUrl, info } = window.curReview;
+  const age = Number(document.getElementById('revAge').value) || 25;
+  const mode = document.getElementById('revMode').value;
+  const saveOutfit = document.getElementById('revSaveOutfit').checked;
+  const oTitle = document.getElementById('revOutfitTitle').value.trim();
+  const safe = ch.name.replace(/[^a-zA-Z0-9]/g, '') || 'Hero';
+  const fName = `images/${safe}_age${age}_${Date.now().toString().slice(-4)}.jpg`;
+  setStatus('Запись фото и промтов в сейф...', false);
+  const up = await (await fetch(window.DATA_BASE + fName, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'img', content: dataUrl.split(',')[1] }) })).json();
+  if (up.content) {
+    if (!ch.base) ch.base = info.body_prompt;
+    ch.photos.push({
+      age, file: fName, mode,
+      body_prompt: (mode === 'body' || mode === 'both') ? info.body_prompt : '',
+      full_prompt: (mode === 'full' || mode === 'both') ? info.full_prompt : '',
+      desc: mode === 'body' ? info.body_prompt : info.full_prompt
+    });
+    if (saveOutfit && info.outfit_prompt) {
+      if (!window.db.outfits) window.db.outfits = [];
+      window.db.outfits.push({ id: Date.now(), title: oTitle || 'Наряд', prompt: info.outfit_prompt });
+    }
+    await window.saveDB();
+  }
+  window.uploadQueue.shift();
+  window.processNextPhoto();
+};
