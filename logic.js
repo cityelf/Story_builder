@@ -1279,3 +1279,84 @@ window.downloadPromptAndRefs = async () => {
   }
   setStatus(`Скачан .txt и референсов: ${refs.length}`, false);
 };
+
+(() => {
+  const chPanel = document.getElementById('chars');
+  if (chPanel && !document.getElementById('locBox')) {
+    chPanel.insertAdjacentHTML('beforeend', `
+      <div class="card" id="locBox" style="border-color:#1976d2;">
+        <span class="lbl">Ключевые локации (загрузка и ИИ-анализ пространства):</span>
+        <input id="locTitle" placeholder="Название локации (необязательно — ИИ назовет сам)">
+        <input type="file" id="locFiles" accept="image/*" multiple>
+        <button onclick="uploadLocations()">Загрузить локации в базу</button>
+        <div id="locList" class="gallery"></div>
+      </div>`);
+  }
+})();
+
+window.uploadLocations = async () => {
+  const files = document.getElementById('locFiles').files;
+  if (!files.length) return alert('Выберите фото локации');
+  const customTitle = document.getElementById('locTitle').value.trim();
+  const aiQ = document.getElementById('aiQuality')?.value || '800';
+  const vQ = document.getElementById('vaultQuality')?.value || '1600';
+  if (!window.db.locations) window.db.locations = [];
+
+  for (let i = 0; i < files.length; i++) {
+    setStatus(`Локация ${i + 1}/${files.length}: анализ пространства...`, false);
+    try {
+      const aiUrl = await window.encodeImg(files[i], aiQ, 0.85);
+      const vaultUrl = (aiQ === vQ) ? aiUrl : await window.encodeImg(files[i], vQ, 0.92);
+      const prompt = `Analyze this environment/location for cinema & AI video generation. Reply STRICTLY in valid JSON without markdown:
+{
+  "title": "Короткое точное название локации на русском (напр. Старая кухня с печью)",
+  "prompt": "Detailed English environment description (900-1300 chars): architecture, interior/exterior layout, materials, textures, atmosphere, and explicit spatial zones/surfaces (foreground, midground, furniture, doorways) where characters can naturally stand, sit, or move. Do NOT describe temporary people."
+}`;
+      const raw = await window.callAI([{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: aiUrl } }] }]);
+      const info = JSON.parse(raw.replace(/`{3}json|`{3}/g, '').trim());
+      const title = (files.length === 1 && customTitle) ? customTitle : (customTitle ? `${customTitle} #${i + 1}` : (info.title || 'Локация'));
+      const fName = `locations/loc_${Date.now()}_${i + 1}.jpg`;
+      const up = await (await fetch(window.DATA_BASE + fName, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'loc', content: vaultUrl.split(',')[1] }) })).json();
+      if (up.content) window.db.locations.push({ id: Date.now() + i, title, file: fName, prompt: info.prompt });
+    } catch (e) { setStatus(`Сбой локации ${i + 1}: ${e.message}`, true); }
+  }
+  document.getElementById('locFiles').value = '';
+  document.getElementById('locTitle').value = '';
+  await window.saveDB();
+};
+
+const origBootLoc = window.bootApp;
+window.bootApp = async () => {
+  await origBootLoc();
+  try {
+    const data = await window.fetchMeta('database.json');
+    const raw = JSON.parse(decodeURIComponent(escape(atob(data.content))));
+    window.db.locations = raw.locations || [];
+    window.renderAll();
+  } catch (e) {}
+};
+
+const origSaveCfgLoc = window.onSaveCfg;
+window.onSaveCfg = async () => {
+  const savedLocs = window.db.locations || [];
+  await origSaveCfgLoc();
+  if (!window.db.locations?.length && savedLocs.length) { window.db.locations = savedLocs; await window.saveDB(); }
+};
+
+const origRenderLoc = window.renderAll;
+window.renderAll = () => {
+  if (origRenderLoc) origRenderLoc();
+  const lList = document.getElementById('locList');
+  if (lList) {
+    lList.innerHTML = (window.db.locations || []).map(l => `<div class="g-item" style="width:95px;"><img data-file="${l.file}"><div>${l.title}</div></div>`).join('');
+    lList.querySelectorAll('img[data-file]').forEach(async img => { try { img.src = await window.getPrivImg(img.getAttribute('data-file')); } catch (e) {} });
+  }
+  const mLoc = document.getElementById('manLoc');
+  if (mLoc) {
+    const cur = mLoc.value;
+    mLoc.innerHTML = '<option value="">-- Локация: не выбрана --</option>';
+    (window.db.locations || []).forEach((l, i) => mLoc.innerHTML += `<option value="${i}">${l.title}</option>`);
+    if (cur !== '') mLoc.value = cur;
+  }
+};
+window.renderAll();
