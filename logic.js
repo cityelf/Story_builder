@@ -836,3 +836,114 @@ Reply STRICTLY in valid JSON without markdown:
     box.innerHTML = html; setStatus('Проверьте параметры', false);
   } catch (e) { box.innerHTML = `<b>Ошибка:</b> ${e.message}<br><button onclick="skipPhotoReview()">Пропустить</button>`; }
 };
+
+window.confirmPhotoSave = async () => {
+  const { dataUrl, info } = window.curReview, active = [];
+  for (let i = 0; i < info.people.length; i++) {
+    const act = document.getElementById(`pAct_${i}`).value;
+    if (act === 'skip') continue;
+    let ch = null;
+    if (act === 'yes') ch = window.db.characters.find(c => c.id == info.people[i].matched_id);
+    else if (act === 'exist') ch = window.db.characters.find(c => c.id == document.getElementById(`pExist_${i}`).value);
+    else if (act === 'new') {
+      const nm = document.getElementById(`pNew_${i}`).value.trim();
+      if (!nm) return alert(`Введите имя для Человека #${i + 1}`);
+      ch = { id: Date.now() + i, name: nm, base: '', photos: [] };
+      window.db.characters.push(ch);
+    }
+    if (ch) active.push({ i, ch, p: info.people[i], age: Number(document.getElementById(`pAge_${i}`).value) || 25, mode: document.getElementById(`pMode_${i}`).value, saveOut: document.getElementById(`pOutSave_${i}`).checked, outTitle: document.getElementById(`pOutTitle_${i}`).value.trim() });
+  }
+  if (!active.length) { window.uploadQueue.shift(); return window.processNextPhoto(); }
+
+  setStatus('Сохранение в сейф...', false);
+  const isGroup = active.length > 1;
+  const slug = active.map(a => `${(a.ch.name.replace(/[^a-zA-Z0-9]/g, '') || 'Hero')}_${a.age}`).join('_');
+  const fName = `${isGroup ? 'groups' : 'images'}/${slug}_${Date.now().toString().slice(-4)}.jpg`;
+  const up = await (await fetch(window.DATA_BASE + fName, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'photo', content: dataUrl.split(',')[1] }) })).json();
+  if (!up.content) return setStatus('Ошибка GitHub', true);
+
+  active.forEach(a => {
+    const m = a.mode;
+    if (!a.ch.base && a.p.body_prompt) a.ch.base = a.p.body_prompt;
+    a.ch.photos.push({
+      age: a.age, file: fName, mode: m,
+      body_prompt: ['all', 'body_nude', 'body'].includes(m) ? (a.p.body_prompt || '') : '',
+      nude_prompt: ['all', 'body_nude', 'nude'].includes(m) ? (a.p.nude_prompt || '') : '',
+      full_prompt: ['all', 'full'].includes(m) ? (a.p.full_prompt || '') : '',
+      desc: a.p.body_prompt || a.p.full_prompt || ''
+    });
+    if (a.saveOut && a.p.outfit_prompt && a.p.outfit_prompt.trim()) {
+      if (!window.db.outfits) window.db.outfits = [];
+      window.db.outfits.push({ id: Date.now() + a.i, title: a.outTitle || 'Комплект', prompt: a.p.outfit_prompt });
+    }
+  });
+
+  if (isGroup) {
+    if (!window.db.groups) window.db.groups = [];
+    window.db.groups.push({
+      id: Date.now(), title: active.map(a => `${a.ch.name} (${a.age} л.)`).join(' + '), file: fName,
+      prompt: info.group_prompt || active.map(a => a.p.full_prompt).join('; '),
+      scale_prompt: info.group_scale_prompt || active.map(a => `${a.ch.name}: age ${a.age}`).join(', ')
+    });
+  }
+  await window.saveDB();
+  window.uploadQueue.shift(); window.processNextPhoto();
+};
+
+(() => {
+  if (document.getElementById('manOutfit') && !document.getElementById('manSafeFraming')) {
+    document.getElementById('manOutfit').insertAdjacentHTML('afterend', `<select id="manSafeFraming" onchange="buildManualPrompt()"><option value="">Кадрирование: Стандартное</option><option value="safe_unclothed">Без одежды, но СТРОГО без интимных зон (плечи/спина/тень)</option></select>`);
+  }
+  if (document.getElementById('manGroup') && !document.getElementById('manGroupMode')) {
+    document.getElementById('manGroup').insertAdjacentHTML('afterend', `<select id="manGroupMode" onchange="buildGroupPrompt()"><option value="full">Режим группы: Воссоздать групповое фото целиком</option><option value="scale">Режим группы: ТОЛЬКО соотношение возрастов и габаритов</option></select>`);
+  }
+})();
+
+window.updateManVariants = () => {
+  const ch = window.db.characters.find(c => c.id == document.getElementById('manChar').value);
+  const vSel = document.getElementById('manVar');
+  vSel.innerHTML = '<option value="">-- Выберите возраст и вариант --</option>';
+  if (!ch) return;
+  ch.photos.forEach((p, i) => {
+    if (p.body_prompt) vSel.innerHTML += `<option value="${i}|body">${p.age} лет — Фигура, лицо и родинки/шрамы (без одежды)</option>`;
+    if (p.nude_prompt) vSel.innerHTML += `<option value="${i}|nude">${p.age} лет — Художественная нагота (без одежды)</option>`;
+    if (p.full_prompt) vSel.innerHTML += `<option value="${i}|full">${p.age} лет — Внешность + родная одежда с фото</option>`;
+    if (!p.body_prompt && !p.nude_prompt && !p.full_prompt) vSel.innerHTML += `<option value="${i}|desc">${p.age} лет — Стандартное описание</option>`;
+  });
+  window.buildManualPrompt();
+};
+
+window.buildManualPrompt = async () => {
+  const ch = window.db.characters.find(c => c.id == document.getElementById('manChar').value);
+  const vVal = document.getElementById('manVar').value, oIdx = document.getElementById('manOutfit').value;
+  if (!ch || !vVal) return;
+  const [pIdx, type] = vVal.split('|'), p = ch.photos[Number(pIdx)];
+  let parts = [type === 'body' ? p.body_prompt : type === 'nude' ? p.nude_prompt : type === 'full' ? p.full_prompt : (p.desc || ch.base || '')];
+  if (oIdx !== '' && window.db.outfits?.[oIdx]) {
+    parts.push('STRICT OUTFIT OVERRIDE: Completely ignore, remove, and replace any clothing shown in the reference photo; do NOT layer garments. The character wears exclusively: ' + window.db.outfits[oIdx].prompt);
+  }
+  if (document.getElementById('manSafeFraming')?.value === 'safe_unclothed') {
+    parts.push('COMPOSITION RULE: Character is completely unclothed with bare shoulders/back/skin (NO clothing), framed via close-up, back/shoulders angle, or natural shadow/foreground occlusion so ZERO explicit intimate body parts appear.');
+  }
+  const act = document.getElementById('manAction').value.trim();
+  if (act) parts.push(act);
+  if (window.db.settings.style_anchor) parts.push(window.db.settings.style_anchor);
+  document.getElementById('outPrompt').value = parts.filter(Boolean).join(', ');
+  const linksDiv = document.getElementById('photoLinks'); linksDiv.innerHTML = '';
+  if (p.file) {
+    linksDiv.innerHTML = `<div class="card"><b>${ch.name}</b> (~${p.age} лет):<br><img id="manRefImg" style="max-width:120px;border-radius:6px;margin:8px 0;display:block;"><button onclick="downloadPrivatePhoto('${p.file}')">Скачать референс</button></div>`;
+    try { document.getElementById('manRefImg').src = await window.getPrivImg(p.file); } catch (e) {}
+  }
+};
+
+window.buildGroupPrompt = async () => {
+  const g = window.db.groups?.[document.getElementById('manGroup').value]; if (!g) return;
+  const mode = document.getElementById('manGroupMode')?.value || 'full';
+  const baseTxt = (mode === 'scale' && g.scale_prompt) ? ('PROPORTIONS & AGE SCALE REFERENCE ONLY (ignore reference clothes/poses): ' + g.scale_prompt) : g.prompt;
+  const act = document.getElementById('manAction').value.trim();
+  const anchor = window.db.settings.style_anchor ? ', ' + window.db.settings.style_anchor : '';
+  document.getElementById('outPrompt').value = [baseTxt, act].filter(Boolean).join(', ') + anchor;
+  const linksDiv = document.getElementById('photoLinks');
+  linksDiv.innerHTML = `<div class="card"><b>Группа: ${g.title}</b><br><img id="grpRefImg" style="max-width:160px;border-radius:6px;margin:8px 0;display:block;"><button onclick="downloadPrivatePhoto('${g.file}')">Скачать групповой референс</button></div>`;
+  try { document.getElementById('grpRefImg').src = await window.getPrivImg(g.file); } catch (e) {}
+};
