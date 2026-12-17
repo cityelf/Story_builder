@@ -4,8 +4,8 @@ const AI_URL = atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL2NoYXQvY29tcGxldGlvbnM=');
 const BAL_URL = atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL2JhbGFuY2U=');
 let db = { characters: [], timeline: [], books: [], settings: { style_anchor: "" } };
 let dbSha = '';
-let tocItems = [];
 let currentPartSha = '';
+let tocItems = [];
 
 function showTab(id, el) {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -50,8 +50,8 @@ async function checkBalance() {
     const d = await res.json();
     if (d && d.data && d.data.credits !== undefined) {
       bar.textContent = 'Баланс VseGPT: ' + Number(d.data.credits).toFixed(2) + ' кр.';
-    } else { bar.textContent = 'Баланс: проверьте доступ API в кабинете VseGPT'; }
-  } catch (e) { bar.textContent = 'Баланс: не удалось получить'; }
+    }
+  } catch (e) {}
 }
 
 async function loadDB() {
@@ -71,11 +71,12 @@ async function loadDB() {
     db.characters.forEach(c => { if (!c.photos) c.photos = []; });
     document.getElementById('ghAnchor').value = db.settings.style_anchor || '';
     renderAll();
-    setStatus('Закрытая база синхронизирована', false);
     if (db.books.length > 0) {
-      loadBookPart(db.books[0].id);
+      document.getElementById('bookPartSel').value = 0;
+      await loadBookPart();
     }
-  } catch (e) { setStatus('Проверьте токен и доступ к Story_data', true); }
+    setStatus('Закрытая база синхронизирована', false);
+  } catch (e) { setStatus('Ошибка загрузки: ' + e.message, true); }
   checkBalance();
 }
 
@@ -105,16 +106,15 @@ async function saveCfg() {
     const meta = await fetchMeta(DATA_BASE, 'database.json');
     dbSha = meta.sha;
     const cur = JSON.parse(decodeURIComponent(escape(atob(meta.content))));
-    if (cur.characters) db = cur;
+    if (cur.characters) db = { characters: cur.characters || [], timeline: cur.timeline || [], books: cur.books || [], settings: cur.settings || {} };
   } catch (e) {}
   db.settings.style_anchor = document.getElementById('ghAnchor').value.trim();
   await saveDB();
   checkBalance();
 }
-
-async function callAI(messages) {
+async function callAI(messages, customModel) {
   const key = localStorage.getItem('ai_token') || '';
-  const model = localStorage.getItem('ai_model') || 'openai/gpt-4o-mini';
+  const model = customModel || localStorage.getItem('ai_model') || 'openai/gpt-4o-mini';
   if (!key) throw new Error('Нет ключа VseGPT');
   const res = await fetch(AI_URL, {
     method: 'POST',
@@ -127,95 +127,233 @@ async function callAI(messages) {
   return data.choices[0].message.content;
 }
 
-async function uploadNewBookPart(input) {
-  const file = input.files[0];
-  if (!file) return alert('Выберите файл');
-  const title = document.getElementById('newPartTitle').value.trim() || file.name;
-  let text;
-  try {
-    text = file.name.endsWith('.docx') ? await extractDocxText(await file.arrayBuffer()) : await file.text();
-  } catch (e) {
-    return setStatus('Ошибка чтения файла', true);
-  }
-  const fileName = `books/part_${Date.now()}.txt`;
-  const base64Content = btoa(unescape(encodeURIComponent(text)));
-  await fetch(DATA_BASE + fileName, {
-    method: 'PUT', headers: getHeaders(),
-    body: JSON.stringify({ message: 'add new book part', content: base64Content })
+function resizeImage(file) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const max = 800;
+      let w = img.width, h = img.height;
+      if (w > max || h > max) {
+        if (w > h) { h = Math.round(h * max / w); w = max; }
+        else { w = Math.round(w * max / h); h = max; }
+      }
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      resolve(c.toDataURL('image/jpeg', 0.82));
+    };
+    img.src = URL.createObjectURL(file);
   });
-  db.books.push({ id: Date.now(), title: title, file: fileName });
-  await saveDB();
-  document.getElementById('bookPartSel').value = db.books.length - 1;
-  loadBookPart(db.books.length - 1);
 }
 
-async function loadBookPart(index) {
-  const bookPart = db.books[index];
-  if (!bookPart) return;
-  const meta = await fetchMeta(DATA_BASE, bookPart.file);
-  currentPartSha = meta.sha;
-  const text = atob(meta.content);
-  document.getElementById('fullStory').value = text;
-  buildToc();
+async function batchUploadPhotos() {
+  const charId = document.getElementById('uploadCharSel').value;
+  const files = document.getElementById('cFiles').files;
+  if (!charId || !files.length) return alert('Выберите героя и фотографии');
+  const ch = db.characters.find(c => c.id == charId);
+  const safeName = ch.name.replace(/[^a-zA-Z0-9]/g, '') || 'Hero';
+
+  for (let i = 0; i < files.length; i++) {
+    setStatus(`Фото ${i + 1} из ${files.length}: анализ...`, false);
+    try {
+      const dataUrl = await resizeImage(files[i]);
+      const aiTxt = await callAI([{
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Analyze person on photo. Reply STRICTLY in JSON without markdown: {"age": number, "permanent": "concise English permanent facial features, eye color, build", "desc": "concise English clothes, hairstyle and condition on this specific photo"}' },
+          { type: 'image_url', image_url: { url: dataUrl } }
+        ]
+      }]);
+      const info = JSON.parse(aiTxt.replace(/```json|```/g, '').trim());
+      if (!ch.base && info.permanent) ch.base = info.permanent;
+      const age = info.age || 30;
+      const fName = `images/${safeName}_age${age}_${Date.now().toString().slice(-4)}_${i + 1}.jpg`;
+      const res = await fetch(DATA_BASE + fName, {
+        method: 'PUT', headers: getHeaders(),
+        body: JSON.stringify({ message: 'add private photo', content: dataUrl.split(',')[1] })
+      });
+      const up = await res.json();
+      if (up.content) ch.photos.push({ age: age, desc: info.desc, file: fName });
+    } catch (e) { setStatus(`Сбой на фото ${i + 1}: ${e.message}`, true); }
+  }
+  document.getElementById('cFiles').value = '';
+  await saveDB();
+}
+
+async function addChar() {
+  const name = document.getElementById('cName').value.trim();
+  const base = document.getElementById('cBase').value.trim();
+  if (!name) return alert('Введите имя');
+  db.characters.push({ id: Date.now(), name: name, base: base, photos: [] });
+  document.getElementById('cName').value = '';
+  document.getElementById('cBase').value = '';
+  await saveDB();
+}
+
+async function aiAnalyzeFragment() {
+  const ta = document.getElementById('fullStory');
+  const sel = ta.value.substring(ta.selectionStart, ta.selectionEnd).trim();
+  if (!sel) return alert('Сначала выделите фрагмент текста!');
+  setStatus('ИИ разбирает сцену и подбирает фото...', false);
+  try {
+    const charsInfo = db.characters.map(c => ({ id: c.id, name: c.name, base: c.base, photos: c.photos.map((p, idx) => ({ idx, age: p.age, desc: p.desc, file: p.file })) }));
+    const prompt = `Story fragment:\n"${sel}"\n\nCharacters DB:\n${JSON.stringify(charsInfo)}\n\nIdentify characters in fragment, their visual age/state, pick best matching photo file for each, and write an English video prompt. Reply STRICTLY in JSON without markdown:\n{"title":"короткое название на русском","prompt":"English video prompt","refs":[{"charName":"name","age":number,"file":"exact file path from DB"}]}`;
+    const resTxt = await callAI([{ role: 'user', content: prompt }]);
+    const parsed = JSON.parse(resTxt.replace(/```json|```/g, '').trim());
+    db.timeline.push({ id: Date.now(), title: parsed.title || 'Сцена', prompt: parsed.prompt, refs: parsed.refs || [] });
+    await saveDB();
+    document.getElementById('selScene').value = db.timeline.length - 1;
+    buildPrompt();
+    document.querySelectorAll('.tab')[0].click();
+  } catch (e) { setStatus('Ошибка ИИ-разбора: ' + e.message, true); }
+}
+
+async function uploadNewBookPart(input) {
+  const file = input.files[0];
+  if (!file) return;
+  setStatus('Чтение и загрузка части книги в сейф...', false);
+  try {
+    const text = file.name.endsWith('.docx') ? await extractDocxText(await file.arrayBuffer()) : await file.text();
+    const titleInput = document.getElementById('newPartTitle');
+    const title = (titleInput && titleInput.value.trim()) || file.name.replace(/\.(docx|txt)$/i, '');
+    const fName = 'books/part_' + Date.now() + '.txt';
+    const content = btoa(unescape(encodeURIComponent(text)));
+    const res = await fetch(DATA_BASE + fName, {
+      method: 'PUT', headers: getHeaders(),
+      body: JSON.stringify({ message: 'add book part', content: content })
+    });
+    const up = await res.json();
+    if (!up.content) throw new Error(up.message || 'Ошибка записи');
+    db.books.push({ id: Date.now(), title: title, file: fName });
+    if (titleInput) titleInput.value = '';
+    input.value = '';
+    await saveDB();
+    document.getElementById('bookPartSel').value = db.books.length - 1;
+    currentPartSha = up.content.sha;
+    document.getElementById('fullStory').value = text;
+    buildToc();
+    setStatus('Часть "' + title + '" сохранена в сейф!', false);
+  } catch (e) { setStatus('Ошибка загрузки части: ' + e.message, true); }
+}
+
+async function loadBookPart() {
+  const sel = document.getElementById('bookPartSel');
+  if (!sel || sel.value === '') return;
+  const book = db.books[sel.value];
+  if (!book) return;
+  setStatus('Загрузка "' + book.title + '"...', false);
+  try {
+    const meta = await fetchMeta(DATA_BASE, book.file);
+    currentPartSha = meta.sha;
+    const text = decodeURIComponent(escape(atob(meta.content)));
+    document.getElementById('fullStory').value = text;
+    buildToc();
+    setStatus('Открыта часть: ' + book.title, false);
+  } catch (e) { setStatus('Ошибка чтения части: ' + e.message, true); }
 }
 
 async function saveFullStory() {
-  const currentIndex = document.getElementById('bookPartSel').value;
-  const bookPart = db.books[currentIndex];
-  if (!bookPart) return;
-  const text = document.getElementById('fullStory').value;
-  const base64Content = btoa(unescape(encodeURIComponent(text)));
-  await fetch(DATA_BASE + bookPart.file, {
-    method: 'PUT', headers: getHeaders(),
-    body: JSON.stringify({ message: 'update book part', content: base64Content, sha: currentPartSha })
+  const sel = document.getElementById('bookPartSel');
+  if (!sel || sel.value === '' || !db.books[sel.value]) {
+    return alert('Сначала загрузите часть книги файлом выше');
+  }
+  const book = db.books[sel.value];
+  setStatus('Сохранение правок в "' + book.title + '"...', false);
+  try {
+    const text = document.getElementById('fullStory').value;
+    const content = btoa(unescape(encodeURIComponent(text)));
+    const res = await fetch(DATA_BASE + book.file, {
+      method: 'PUT', headers: getHeaders(),
+      body: JSON.stringify({ message: 'update book part', content: content, sha: currentPartSha })
+    });
+    const data = await res.json();
+    if (data.content) {
+      currentPartSha = data.content.sha;
+      buildToc();
+      setStatus('Правки сохранены в ' + book.title + '!', false);
+    } else { setStatus('Ошибка сохранения: ' + (data.message || ''), true); }
+  } catch (e) { setStatus('Ошибка сети', true); }
+}
+function buildToc() {
+  const txt = document.getElementById('fullStory').value;
+  const sel = document.getElementById('tocSelect');
+  if (!sel) return;
+  tocItems = [];
+  sel.innerHTML = '<option value="">-- Быстрый переход по главам --</option>';
+  if (!txt) return;
+  const lines = txt.split('\n');
+  let pos = 0;
+  lines.forEach(line => {
+    const tr = line.trim();
+    const isPrintedToc = /\.{3,}/.test(tr) || /\d+$/.test(tr);
+    if (!isPrintedToc && tr.length > 0 && tr.length < 75 && (/^(глава|часть|пролог|эпилог|акт|сцена|\d+[\.\)])/i.test(tr) || (tr.length > 3 && tr === tr.toUpperCase()))) {
+      tocItems.push({ title: tr, pos: pos });
+    }
+    pos += line.length + 1;
   });
-  await saveDB();
+  if (tocItems.length < 2) {
+    tocItems = [];
+    for (let i = 0; i < txt.length; i += 2000) {
+      const preview = txt.slice(i, i + 55).replace(/\s+/g, ' ').trim();
+      tocItems.push({ title: `Блок ${Math.floor(i / 2000) + 1}: ${preview}...`, pos: i });
+    }
+  }
+  tocItems.forEach((item, idx) => { sel.innerHTML += `<option value="${idx}">${item.title}</option>`; });
 }
 
-function renderAll() {
-  const cList = document.getElementById('charList'), uSel = document.getElementById('uploadCharSel');
-  cList.innerHTML = ''; uSel.innerHTML = '<option value="">-- Выберите героя --</option>';
-  db.characters.forEach(c => {
-    uSel.innerHTML += `<option value="${c.id}">${c.name} (${c.photos.length} фото)</option>`;
-    const imgs = c.photos.map((p, idx) => `<div class="g-item"><img data-file="${p.file}" id="img_${c.id}_${idx}"><div>~${p.age} лет</div></div>`).join('');
-    cList.innerHTML += `<div class="card"><b>${c.name}</b> (${c.photos.length} фото)<br><small>${c.base || 'Черты заполнятся при загрузке фото'}</small><div class="gallery">${imgs}</div></div>`;
-  });
-  document.querySelectorAll('img[data-file]').forEach(async img => {
-    const f = img.getAttribute('data-file');
-    if (f) try { img.src = await getPrivateDataUrl(f); } catch (e) {}
-  });
-  const sList = document.getElementById('sceneList'), selScene = document.getElementById('selScene');
-  sList.innerHTML = ''; selScene.innerHTML = '<option value="">-- Выберите сцену --</option>';
-  db.timeline.forEach((s, idx) => {
-    sList.innerHTML += `<div class="card"><b>${s.title}</b><br><small>${s.prompt || s.action}</small></div>`;
-    selScene.innerHTML += `<option value="${idx}">${s.title}</option>`;
-  });
-  const bookPartSel = document.getElementById('bookPartSel');
-  bookPartSel.innerHTML = '<option value="">-- Выберите часть книги --</option>';
-  db.books.forEach((part, idx) => {
-    bookPartSel.innerHTML += `<option value="${idx}">${part.title}</option>`;
-  });
+function selectParagraphAt(pos, count = 1) {
+  const ta = document.getElementById('fullStory');
+  const txt = ta.value;
+  let start = txt.lastIndexOf('\n', pos);
+  start = start === -1 ? 0 : start + 1;
+  let end = pos;
+  for (let i = 0; i < count; i++) {
+    const next = txt.indexOf('\n', end + 1);
+    if (next === -1) { end = txt.length; break; }
+    end = next;
+  }
+  ta.focus();
+  ta.setSelectionRange(start, end);
+  ta.scrollTop = ta.scrollHeight * (start / Math.max(1, txt.length)) - 60;
 }
 
-function findInStory() {
+function jumpToToc() {
+  const idx = document.getElementById('tocSelect').value;
+  if (idx !== '') selectParagraphAt(tocItems[idx].pos, 3);
+}
+
+async function findInStory() {
   const q = document.getElementById('searchBox').value.trim().toLowerCase();
   if (!q) return alert('Введите слово для поиска');
   const ta = document.getElementById('fullStory');
   const txt = ta.value.toLowerCase();
   let found = txt.indexOf(q, ta.selectionEnd);
   if (found === -1) found = txt.indexOf(q, 0);
-  if (found === -1) {
-    if (confirm('Не найдено в текущей части. Искать по остальным частям книги?')) {
-      for (let i = 0; i < db.books.length; i++) {
-        await loadBookPart(i);
-        found = txt.indexOf(q);
-        if (found !== -1) break;
-      }
+  if (found !== -1) {
+    selectParagraphAt(found, 1);
+    return setStatus('Найдено и выделено!', false);
+  }
+  if (db.books.length > 1 && confirm('Не найдено в текущей части. Искать по остальным частям книги?')) {
+    const curIdx = Number(document.getElementById('bookPartSel').value);
+    for (let i = 0; i < db.books.length; i++) {
+      if (i === curIdx) continue;
+      setStatus(`Поиск в "${db.books[i].title}"...`, false);
+      try {
+        const meta = await fetchMeta(DATA_BASE, db.books[i].file);
+        const partTxt = decodeURIComponent(escape(atob(meta.content)));
+        const pFound = partTxt.toLowerCase().indexOf(q);
+        if (pFound !== -1) {
+          document.getElementById('bookPartSel').value = i;
+          currentPartSha = meta.sha;
+          ta.value = partTxt;
+          buildToc();
+          selectParagraphAt(pFound, 1);
+          return setStatus(`Найдено в "${db.books[i].title}"!`, false);
+        }
+      } catch (e) {}
     }
   }
-  if (found === -1) return setStatus('Совпадений не найдено', true);
-  selectParagraphAt(found, 1);
-  setStatus('Найдено и выделено!', false);
+  setStatus('Совпадений не найдено', true);
 }
 
 async function getPrivateDataUrl(filePath) {
@@ -233,6 +371,41 @@ async function downloadPrivatePhoto(filePath) {
     a.click();
     setStatus('Фото сохранено в загрузки телефона!', false);
   } catch (e) { setStatus('Ошибка скачивания фото', true); }
+}
+
+async function updateRepoFile(path, newText) {
+  setStatus(`Обновление ${path} в GitHub...`, false);
+  const meta = await fetchMeta(CODE_BASE, path);
+  const content = btoa(unescape(encodeURIComponent(newText)));
+  const res = await fetch(CODE_BASE + path, {
+    method: 'PUT', headers: getHeaders(),
+    body: JSON.stringify({ message: 'self-update ' + path, content: content, sha: meta.sha })
+  });
+  if (!res.ok) throw new Error('Ошибка записи ' + path);
+  setStatus(`Файл ${path} обновлен! Перезагрузка через 35 сек...`, false);
+  setTimeout(() => location.reload(true), 35000);
+}
+
+async function pushSelfUpdate() {
+  const path = document.getElementById('updTarget').value;
+  const code = document.getElementById('updRawCode').value.trim();
+  if (!code) return alert('Вставьте код в поле ниже');
+  try { await updateRepoFile(path, code); } catch (e) { setStatus(e.message, true); }
+}
+
+async function aiSelfUpdate() {
+  const path = document.getElementById('updTarget').value;
+  const task = document.getElementById('updPrompt').value.trim();
+  if (!task) return alert('Опишите, что нужно изменить');
+  try {
+    setStatus(`Читаю текущий ${path}...`, false);
+    const meta = await fetchMeta(CODE_BASE, path);
+    const oldCode = decodeURIComponent(escape(atob(meta.content)));
+    setStatus('ИИ (gpt-4o) переписывает код программы...', false);
+    const resTxt = await callAI([{ role: 'user', content: `You are a senior JS/HTML developer. Modify this ${path} file according to user request: "${task}". Return ONLY the complete valid updated file code without markdown blocks or explanations.\n\nCurrent code:\n${oldCode}` }], 'openai/gpt-4o');
+    const cleanCode = resTxt.replace(/^```[a-z]*\n?|```$/gi, '').trim();
+    await updateRepoFile(path, cleanCode);
+  } catch (e) { setStatus('Ошибка ИИ-обновления: ' + e.message, true); }
 }
 
 async function extractDocxText(buffer) {
@@ -258,6 +431,58 @@ async function extractDocxText(buffer) {
     } else pos++;
   }
   throw new Error('XML not found');
+}
+
+function renderAll() {
+  const bSel = document.getElementById('bookPartSel');
+  if (bSel) {
+    const curVal = bSel.value;
+    bSel.innerHTML = db.books.length ? '' : '<option value="">-- Нет загруженных частей --</option>';
+    db.books.forEach((b, idx) => { bSel.innerHTML += `<option value="${idx}">${b.title}</option>`; });
+    if (curVal !== '' && db.books[curVal]) bSel.value = curVal;
+  }
+  const cList = document.getElementById('charList'), uSel = document.getElementById('uploadCharSel');
+  cList.innerHTML = ''; uSel.innerHTML = '<option value="">-- Выберите героя --</option>';
+  db.characters.forEach(c => {
+    uSel.innerHTML += `<option value="${c.id}">${c.name} (${c.photos.length} фото)</option>`;
+    const imgs = c.photos.map((p, idx) => `<div class="g-item"><img data-file="${p.file}" id="img_${c.id}_${idx}"><div>~${p.age} лет</div></div>`).join('');
+    cList.innerHTML += `<div class="card"><b>${c.name}</b> (${c.photos.length} фото)<br><small>${c.base || 'Черты заполнятся при загрузке фото'}</small><div class="gallery">${imgs}</div></div>`;
+  });
+  document.querySelectorAll('img[data-file]').forEach(async img => {
+    const f = img.getAttribute('data-file');
+    if (f) try { img.src = await getPrivateDataUrl(f); } catch (e) {}
+  });
+  const sList = document.getElementById('sceneList'), selScene = document.getElementById('selScene');
+  sList.innerHTML = ''; selScene.innerHTML = '<option value="">-- Выберите сцену --</option>';
+  db.timeline.forEach((s, idx) => {
+    sList.innerHTML += `<div class="card"><b>${s.title}</b><br><small>${s.prompt || s.action}</small></div>`;
+    selScene.innerHTML += `<option value="${idx}">${s.title}</option>`;
+  });
+}
+
+async function buildPrompt() {
+  const idx = document.getElementById('selScene').value;
+  const linksDiv = document.getElementById('photoLinks');
+  linksDiv.innerHTML = '';
+  if (idx === '') return;
+  const s = db.timeline[idx];
+  const anchor = db.settings.style_anchor ? ', ' + db.settings.style_anchor : '';
+  document.getElementById('outPrompt').value = (s.prompt || s.action || '') + anchor;
+  if (s.refs && s.refs.length) {
+    for (let i = 0; i < s.refs.length; i++) {
+      const r = s.refs[i];
+      if (r.file) {
+        linksDiv.innerHTML += `<div class="card"><b>${r.charName}</b> (~${r.age} лет):<br><img id="refImg_${i}" style="max-width:120px;border-radius:6px;margin:8px 0;display:block;"><button onclick="downloadPrivatePhoto('${r.file}')">Скачать референс на телефон</button></div>`;
+        try { document.getElementById(`refImg_${i}`).src = await getPrivateDataUrl(r.file); } catch (e) {}
+      }
+    }
+  }
+}
+
+function copyText(id) {
+  const el = document.getElementById(id);
+  el.select(); navigator.clipboard.writeText(el.value);
+  setStatus('Скопировано в буфер!', false);
 }
 
 loadDB();
