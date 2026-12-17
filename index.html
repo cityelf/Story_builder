@@ -58,8 +58,9 @@
 <div id="story" class="panel">
   <div class="card">
     <span class="lbl">1. Общий сюжет (.docx / .txt или правка):</span>
-    <input type="file" id="docFile" accept=".docx,.txt" onchange="readDocFile(this)">
-    <select id="tocSelect" onchange="jumpToToc()"></select>
+    <select id="bookPartSel" onchange="loadBookPart()"></select>
+    <input id="newPartTitle" placeholder="Название новой части (напр. Том 1)">
+    <input type="file" id="newPartFile" accept=".docx,.txt" onchange="uploadNewBookPart(this)"> Загрузить новую часть в сейф
     <input id="searchBox" placeholder="Поиск по слову в тексте...">
     <button onclick="findInStory()">Найти далее и выделить абзац</button>
     <textarea id="fullStory" rows="7" placeholder="Общий текст сюжета..."></textarea>
