@@ -22,15 +22,14 @@
 <body>
 
 <div class="tabs">
-  <div class="tab active" onclick="showTab('gen')">Сборка</div>
-  <div class="tab" onclick="showTab('chars')">Герои</div>
-  <div class="tab" onclick="showTab('story')">Сюжет</div>
-  <div class="tab" onclick="showTab('cfg')">Ключ</div>
+  <div class="tab active" onclick="showTab('gen', this)">Сборка</div>
+  <div class="tab" onclick="showTab('chars', this)">Герои</div>
+  <div class="tab" onclick="showTab('story', this)">Сюжет</div>
+  <div class="tab" onclick="showTab('cfg', this)">Ключ</div>
 </div>
 
 <div id="status" class="status">Загрузка базы...</div>
 
-<!-- Вкладка 1: Сборка промта -->
 <div id="gen" class="panel active">
   <select id="selScene" onchange="buildPrompt()"></select>
   <textarea id="outPrompt" rows="7" placeholder="Итоговый промт появится здесь..."></textarea>
@@ -38,7 +37,6 @@
   <div id="photoLinks"></div>
 </div>
 
-<!-- Вкладка 2: Персонажи -->
 <div id="chars" class="panel">
   <div class="card">
     <input id="cName" placeholder="Имя персонажа">
@@ -49,7 +47,6 @@
   <div id="charList"></div>
 </div>
 
-<!-- Вкладка 3: Сюжет -->
 <div id="story" class="panel">
   <div class="card">
     <input id="sTitle" placeholder="Название / Номер сцены">
@@ -61,7 +58,6 @@
   <div id="sceneList"></div>
 </div>
 
-<!-- Вкладка 4: Настройки GitHub -->
 <div id="cfg" class="panel">
   <div class="card">
     <input id="ghToken" type="password" placeholder="Вставьте токен github_pat_...">
@@ -71,19 +67,18 @@
 </div>
 
 <script>
-const OWNER = 'cityelf';
-const REPO = 'Story_builder';
+const API_BASE = 'https://github.com';
 let db = { characters: [], timeline: [], settings: { style_anchor: "" } };
 let dbSha = '';
 
-function showTab(id) {
+function showTab(id, el) {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
-  event.target.classList.add('active');
+  el.classList.add('active');
   document.getElementById(id).classList.add('active');
 }
 
-function setStatus(msg, err = false) {
+function setStatus(msg, err) {
   const el = document.getElementById('status');
   el.style.color = err ? '#f44336' : '#4caf50';
   el.textContent = msg;
@@ -98,43 +93,62 @@ function getHeaders() {
   };
 }
 
+async function fetchDbMeta() {
+  const res = await fetch(API_BASE + 'database.json?t=' + Date.now(), { headers: getHeaders() });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return await res.json();
+}
+
 async function loadDB() {
   document.getElementById('ghToken').value = localStorage.getItem('gh_token') || '';
   try {
-    const res = await fetch(`https://github.com{OWNER}/${REPO}/contents/database.json?t=${Date.now()}`, { headers: getHeaders() });
-    const data = await res.json();
+    const data = await fetchDbMeta();
     dbSha = data.sha;
     db = JSON.parse(decodeURIComponent(escape(atob(data.content))));
     document.getElementById('ghAnchor').value = db.settings.style_anchor || '';
     renderAll();
-    setStatus('База синхронизирована');
+    setStatus('База синхронизирована', false);
   } catch (e) {
     setStatus('Введите токен во вкладке "Ключ"', true);
   }
 }
 
 async function saveDB() {
-  setStatus('Сохранение в GitHub...');
-  const content = btoa(unescape(encodeURIComponent(JSON.stringify(db, null, 2))));
-  const res = await fetch(`https://github.com{OWNER}/${REPO}/contents/database.json`, {
-    method: 'PUT',
-    headers: getHeaders(),
-    body: JSON.stringify({ message: 'update db', content, sha: dbSha })
-  });
-  const data = await res.json();
-  if (data.content) {
-    dbSha = data.content.sha;
-    renderAll();
-    setStatus('Сохранено в репозиторий!');
-  } else {
-    setStatus('Ошибка сохранения. Проверьте токен.', true);
+  setStatus('Сохранение в GitHub...', false);
+  try {
+    if (!dbSha) {
+      const meta = await fetchDbMeta();
+      dbSha = meta.sha;
+    }
+    const content = btoa(unescape(encodeURIComponent(JSON.stringify(db, null, 2))));
+    const res = await fetch(API_BASE + 'database.json', {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify({ message: 'update db', content: content, sha: dbSha })
+    });
+    const data = await res.json();
+    if (data.content) {
+      dbSha = data.content.sha;
+      renderAll();
+      setStatus('Сохранено в репозиторий!', false);
+    } else {
+      setStatus('Ошибка: ' + (data.message || 'проверьте токен'), true);
+    }
+  } catch (e) {
+    setStatus('Ошибка сети или неверный токен', true);
   }
 }
 
-function saveCfg() {
+async function saveCfg() {
   localStorage.setItem('gh_token', document.getElementById('ghToken').value.trim());
+  try {
+    const meta = await fetchDbMeta();
+    dbSha = meta.sha;
+    const currentDb = JSON.parse(decodeURIComponent(escape(atob(meta.content))));
+    if (currentDb.characters) db = currentDb;
+  } catch (e) {}
   db.settings.style_anchor = document.getElementById('ghAnchor').value.trim();
-  saveDB();
+  await saveDB();
 }
 
 async function uploadPhoto(file) {
@@ -143,7 +157,7 @@ async function uploadPhoto(file) {
     reader.onload = async () => {
       const base64 = reader.result.split(',')[1];
       const fileName = 'images/' + Date.now() + '_' + file.name.replace(/[^a-zA-Z0-9.]/g, '');
-      const res = await fetch(`https://github.com{OWNER}/${REPO}/contents/${fileName}`, {
+      const res = await fetch(API_BASE + fileName, {
         method: 'PUT',
         headers: getHeaders(),
         body: JSON.stringify({ message: 'upload photo', content: base64 })
@@ -160,10 +174,10 @@ async function addChar() {
   const base = document.getElementById('cBase').value.trim();
   const file = document.getElementById('cFile').files[0];
   if (!name || !base) return alert('Заполните имя и описание');
-  setStatus('Загрузка фото и данных...');
+  setStatus('Загрузка фото и данных...', false);
   let photoUrl = '';
   if (file) photoUrl = await uploadPhoto(file);
-  db.characters.push({ id: Date.now(), name, base, photo: photoUrl });
+  db.characters.push({ id: Date.now(), name: name, base: base, photo: photoUrl });
   document.getElementById('cName').value = '';
   document.getElementById('cBase').value = '';
   document.getElementById('cFile').value = '';
@@ -176,7 +190,7 @@ async function addScene() {
   const charId = document.getElementById('sChar').value;
   const state = document.getElementById('sState').value.trim();
   if (!title || !action) return alert('Заполните сцену');
-  db.timeline.push({ id: Date.now(), title, action, charId, state });
+  db.timeline.push({ id: Date.now(), title: title, action: action, charId: charId, state: state });
   document.getElementById('sTitle').value = '';
   document.getElementById('sAction').value = '';
   document.getElementById('sState').value = '';
@@ -189,8 +203,8 @@ function renderAll() {
   cList.innerHTML = '';
   sChar.innerHTML = '<option value="">-- Без персонажа --</option>';
   db.characters.forEach(c => {
-    cList.innerHTML += `<div class="card"><b>${c.name}</b><br><small>${c.base}</small>${c.photo ? `<img src="${c.photo}">` : ''}</div>`;
-    sChar.innerHTML += `<option value="${c.id}">${c.name}</option>`;
+    cList.innerHTML += '<div class="card"><b>' + c.name + '</b><br><small>' + c.base + '</small>' + (c.photo ? '<img src="' + c.photo + '">' : '') + '</div>';
+    sChar.innerHTML += '<option value="' + c.id + '">' + c.name + '</option>';
   });
 
   const sList = document.getElementById('sceneList');
@@ -199,8 +213,8 @@ function renderAll() {
   selScene.innerHTML = '<option value="">-- Выберите сцену --</option>';
   db.timeline.forEach((s, idx) => {
     const ch = db.characters.find(c => c.id == s.charId);
-    sList.innerHTML += `<div class="card"><b>${s.title}</b><br>${s.action}<br><small>${ch ? ch.name + ': ' + s.state : ''}</small></div>`;
-    selScene.innerHTML += `<option value="${idx}">${s.title}</option>`;
+    sList.innerHTML += '<div class="card"><b>' + s.title + '</b><br>' + s.action + '<br><small>' + (ch ? ch.name + ': ' + s.state : '') + '</small></div>';
+    selScene.innerHTML += '<option value="' + idx + '">' + s.title + '</option>';
   });
 }
 
@@ -213,9 +227,9 @@ function buildPrompt() {
   const ch = db.characters.find(c => c.id == s.charId);
   let parts = [];
   if (ch) {
-    parts.push(`${ch.base}, ${s.state}`);
+    parts.push(ch.base + (s.state ? ', ' + s.state : ''));
     if (ch.photo) {
-      linksDiv.innerHTML = `<div class="card">Референс (${ch.name}):<br><input id="refUrl" value="${ch.photo}" readonly><button onclick="copyText('refUrl')">Скопировать ссылку на фото</button></div>`;
+      linksDiv.innerHTML = '<div class="card">Референс (' + ch.name + '):<br><input id="refUrl" value="' + ch.photo + '" readonly><button onclick="copyText(\'refUrl\')">Скопировать ссылку на фото</button></div>';
     }
   }
   parts.push(s.action);
@@ -227,7 +241,7 @@ function copyText(id) {
   const el = document.getElementById(id);
   el.select();
   navigator.clipboard.writeText(el.value);
-  setStatus('Скопировано в буфер!');
+  setStatus('Скопировано в буфер!', false);
 }
 
 loadDB();
