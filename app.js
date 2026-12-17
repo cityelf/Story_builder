@@ -25,8 +25,8 @@ function getHeaders() {
   };
 }
 
-async function fetchDbMeta() {
-  const res = await fetch(API_BASE + 'database.json?t=' + Date.now(), { headers: getHeaders() });
+async function fetchFileMeta(path) {
+  const res = await fetch(API_BASE + path + '?t=' + Date.now(), { headers: getHeaders() });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   return await res.json();
 }
@@ -35,7 +35,7 @@ async function loadDB() {
   document.getElementById('ghToken').value = localStorage.getItem('gh_token') || '';
   document.getElementById('aiToken').value = localStorage.getItem('ai_token') || '';
   try {
-    const data = await fetchDbMeta();
+    const data = await fetchFileMeta('database.json');
     dbSha = data.sha;
     db = JSON.parse(decodeURIComponent(escape(atob(data.content))));
     if (!db.full_story) db.full_story = "";
@@ -50,7 +50,7 @@ async function loadDB() {
 async function saveDB() {
   setStatus('Сохранение в GitHub...', false);
   try {
-    if (!dbSha) { const meta = await fetchDbMeta(); dbSha = meta.sha; }
+    if (!dbSha) { const meta = await fetchFileMeta('database.json'); dbSha = meta.sha; }
     const content = btoa(unescape(encodeURIComponent(JSON.stringify(db, null, 2))));
     const res = await fetch(API_BASE + 'database.json', {
       method: 'PUT', headers: getHeaders(),
@@ -69,7 +69,7 @@ async function saveCfg() {
   localStorage.setItem('gh_token', document.getElementById('ghToken').value.trim());
   localStorage.setItem('ai_token', document.getElementById('aiToken').value.trim());
   try {
-    const meta = await fetchDbMeta();
+    const meta = await fetchFileMeta('database.json');
     dbSha = meta.sha;
     const cur = JSON.parse(decodeURIComponent(escape(atob(meta.content))));
     if (cur.characters) db = cur;
@@ -117,17 +117,18 @@ async function batchUploadPhotos() {
   const safeName = ch.name.replace(/[^a-zA-Z0-9]/g, '') || 'Hero';
 
   for (let i = 0; i < files.length; i++) {
-    setStatus(`Фото ${i + 1} из ${files.length}: сжатие и анализ ИИ...`, false);
+    setStatus(`Фото ${i + 1} из ${files.length}: анализ внешности и возраста...`, false);
     try {
       const dataUrl = await resizeImage(files[i]);
       const aiTxt = await callAI([{
         role: 'user',
         content: [
-          { type: 'text', text: 'Analyze person on photo. Reply STRICTLY in JSON without markdown: {"age": number, "desc": "concise English visual description of age, face, hair, clothes and condition for video prompt"}' },
+          { type: 'text', text: 'Analyze person on photo. Reply STRICTLY in JSON without markdown: {"age": number, "permanent": "concise English permanent facial features, eye color, build", "desc": "concise English clothes, hairstyle and condition on this specific photo"}' },
           { type: 'image_url', image_url: { url: dataUrl } }
         ]
       }]);
       const info = JSON.parse(aiTxt.replace(/```json|```/g, '').trim());
+      if (!ch.base && info.permanent) ch.base = info.permanent;
       const age = info.age || 30;
       const fName = `images/${safeName}_age${age}_${Date.now().toString().slice(-4)}_${i + 1}.jpg`;
       const res = await fetch(API_BASE + fName, {
@@ -159,7 +160,7 @@ async function aiAnalyzeFragment() {
   setStatus('ИИ разбирает сцену и подбирает фото...', false);
   try {
     const charsInfo = db.characters.map(c => ({ id: c.id, name: c.name, base: c.base, photos: c.photos.map((p, idx) => ({ idx, age: p.age, desc: p.desc })) }));
-    const prompt = `Story fragment:\n"${sel}"\n\nAvailable characters DB:\n${JSON.stringify(charsInfo)}\n\nTask: Identify characters in fragment, their exact age/state in this scene, pick best matching photo idx for each, and write a vivid English video generation prompt describing the action and environment. Reply STRICTLY in JSON without markdown:\n{"title":"short Russian title","prompt":"English video prompt","refs":[{"charName":"name","age":number,"photoUrl":"exact url from DB"}]}`;
+    const prompt = `Story fragment:\n"${sel}"\n\nAvailable characters DB:\n${JSON.stringify(charsInfo)}\n\nTask: Identify characters in fragment, their exact age/state in this scene, pick best matching photo idx for each, and write a vivid English video generation prompt combining permanent traits, current state, action and environment. Reply STRICTLY in JSON without markdown:\n{"title":"short Russian title","prompt":"English video prompt","refs":[{"charName":"name","age":number,"photoUrl":"exact url from DB"}]}`;
     const resTxt = await callAI([{ role: 'user', content: prompt }]);
     const parsed = JSON.parse(resTxt.replace(/```json|```/g, '').trim());
     db.timeline.push({ id: Date.now(), title: parsed.title || 'Сцена', prompt: parsed.prompt, refs: parsed.refs || [] });
@@ -168,6 +169,41 @@ async function aiAnalyzeFragment() {
     buildPrompt();
     document.querySelectorAll('.tab')[0].click();
   } catch (e) { setStatus('Ошибка ИИ-разбора: ' + e.message, true); }
+}
+
+async function updateRepoFile(path, newText) {
+  setStatus(`Обновление ${path} в GitHub...`, false);
+  const meta = await fetchFileMeta(path);
+  const content = btoa(unescape(encodeURIComponent(newText)));
+  const res = await fetch(API_BASE + path, {
+    method: 'PUT', headers: getHeaders(),
+    body: JSON.stringify({ message: 'self-update ' + path, content: content, sha: meta.sha })
+  });
+  if (!res.ok) throw new Error('Ошибка записи ' + path);
+  setStatus(`Файл ${path} обновлен! Перезагрузка через 35 сек...`, false);
+  setTimeout(() => location.reload(true), 35000);
+}
+
+async function pushSelfUpdate() {
+  const path = document.getElementById('updTarget').value;
+  const code = document.getElementById('updRawCode').value.trim();
+  if (!code) return alert('Вставьте код в поле ниже');
+  try { await updateRepoFile(path, code); } catch (e) { setStatus(e.message, true); }
+}
+
+async function aiSelfUpdate() {
+  const path = document.getElementById('updTarget').value;
+  const task = document.getElementById('updPrompt').value.trim();
+  if (!task) return alert('Опишите, что нужно изменить');
+  try {
+    setStatus(`Читаю текущий ${path}...`, false);
+    const meta = await fetchFileMeta(path);
+    const oldCode = decodeURIComponent(escape(atob(meta.content)));
+    setStatus('ИИ переписывает код программы...', false);
+    const resTxt = await callAI([{ role: 'user', content: `You are a senior JS/HTML developer. Modify this ${path} file according to user request: "${task}". Return ONLY the complete valid updated file code without markdown blocks or explanations.\n\nCurrent code:\n${oldCode}` }]);
+    const cleanCode = resTxt.replace(/^```[a-z]*\n?|```$/gi, '').trim();
+    await updateRepoFile(path, cleanCode);
+  } catch (e) { setStatus('Ошибка ИИ-обновления: ' + e.message, true); }
 }
 
 async function extractDocxText(buffer) {
@@ -212,7 +248,7 @@ function renderAll() {
   db.characters.forEach(c => {
     uSel.innerHTML += `<option value="${c.id}">${c.name} (${c.photos.length} фото)</option>`;
     const imgs = c.photos.map(p => `<div class="g-item"><img src="${p.url}"><div>~${p.age} лет</div></div>`).join('');
-    cList.innerHTML += `<div class="card"><b>${c.name}</b> (${c.photos.length} фото)<br><small>${c.base}</small><div class="gallery">${imgs}</div></div>`;
+    cList.innerHTML += `<div class="card"><b>${c.name}</b> (${c.photos.length} фото)<br><small>${c.base || 'Черты заполнятся при загрузке фото'}</small><div class="gallery">${imgs}</div></div>`;
   });
   const sList = document.getElementById('sceneList'), selScene = document.getElementById('selScene');
   sList.innerHTML = ''; selScene.innerHTML = '<option value="">-- Выберите сцену --</option>';
