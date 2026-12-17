@@ -442,3 +442,100 @@ window.confirmPhotoSave = async () => {
   window.uploadQueue.shift();
   window.processNextPhoto();
 };
+
+window.bootApp = async () => {
+  try {
+    const data = await window.fetchMeta('database.json'); window.dbSha = data.sha;
+    const raw = JSON.parse(decodeURIComponent(escape(atob(data.content))));
+    window.db = { characters: raw.characters || [], timeline: raw.timeline || [], books: raw.books || [], outfits: raw.outfits || [], settings: raw.settings || { style_anchor: "" } };
+    window.db.characters.forEach(c => { if (!c.photos) c.photos = []; });
+    document.getElementById('ghAnchor').value = window.db.settings.style_anchor || '';
+    if (window.renderAll) window.renderAll();
+    if (window.initBooks) await window.initBooks();
+    setStatus('База, гардероб и баланс подключены!', false);
+  } catch (e) { setStatus('Ошибка базы: ' + e.message, true); }
+  window.checkBalance();
+};
+
+window.onSaveCfg = async () => {
+  try {
+    const m = await window.fetchMeta('database.json'); window.dbSha = m.sha;
+    const c = JSON.parse(decodeURIComponent(escape(atob(m.content))));
+    if (c.characters) window.db = { characters: c.characters || [], timeline: c.timeline || [], books: c.books || [], outfits: c.outfits || [], settings: c.settings || {} };
+  } catch (e) {}
+  window.db.settings.style_anchor = document.getElementById('ghAnchor').value.trim();
+  await window.saveDB(); window.checkBalance();
+};
+
+(() => {
+  if (!document.getElementById('manBox')) {
+    const box = document.createElement('div'); box.id = 'manBox'; box.className = 'card';
+    box.innerHTML = `
+      <span class="lbl">Быстрая сборка (Герой + Возраст + Одежда):</span>
+      <select id="manChar" onchange="updateManVariants()"></select>
+      <select id="manVar" onchange="buildManualPrompt()"></select>
+      <select id="manOutfit" onchange="buildManualPrompt()"></select>
+      <input id="manAction" oninput="buildManualPrompt()" placeholder="Действие или локация (напр. идет по зимней улице)">`;
+    document.getElementById('outPrompt').before(box);
+  }
+})();
+
+window.updateManVariants = () => {
+  const cid = document.getElementById('manChar').value;
+  const vSel = document.getElementById('manVar');
+  vSel.innerHTML = '<option value="">-- Выберите возраст и вариант --</option>';
+  const ch = window.db.characters.find(c => c.id == cid);
+  if (!ch) return;
+  ch.photos.forEach((p, idx) => {
+    if (p.body_prompt) vSel.innerHTML += `<option value="${idx}|body">${p.age} лет — Только внешность (без одежды)</option>`;
+    if (p.full_prompt) vSel.innerHTML += `<option value="${idx}|full">${p.age} лет — Внешность + родная одежда с фото</option>`;
+    if (!p.body_prompt && !p.full_prompt) vSel.innerHTML += `<option value="${idx}|desc">${p.age} лет — Стандартное описание</option>`;
+  });
+  window.buildManualPrompt();
+};
+
+window.buildManualPrompt = async () => {
+  const cid = document.getElementById('manChar').value;
+  const vVal = document.getElementById('manVar').value;
+  const oIdx = document.getElementById('manOutfit').value;
+  const act = document.getElementById('manAction').value.trim();
+  const linksDiv = document.getElementById('photoLinks');
+  const ch = window.db.characters.find(c => c.id == cid);
+  if (!ch || !vVal) return;
+  const [pIdx, type] = vVal.split('|');
+  const p = ch.photos[Number(pIdx)];
+  let parts = [];
+  if (type === 'body' && p.body_prompt) parts.push(p.body_prompt);
+  else if (type === 'full' && p.full_prompt) parts.push(p.full_prompt);
+  else parts.push(p.desc || ch.base || '');
+  if (oIdx !== '' && window.db.outfits && window.db.outfits[oIdx]) {
+    parts.push('Wearing: ' + window.db.outfits[oIdx].prompt);
+  }
+  if (act) parts.push(act);
+  if (window.db.settings.style_anchor) parts.push(window.db.settings.style_anchor);
+  document.getElementById('outPrompt').value = parts.filter(Boolean).join(', ');
+  linksDiv.innerHTML = '';
+  if (p.file) {
+    linksDiv.innerHTML = `<div class="card"><b>${ch.name}</b> (~${p.age} лет):<br><img id="manRefImg" style="max-width:120px;border-radius:6px;margin:8px 0;display:block;"><button onclick="downloadPrivatePhoto('${p.file}')">Скачать референс на телефон</button></div>`;
+    try { document.getElementById('manRefImg').src = await window.getPrivImg(p.file); } catch (e) {}
+  }
+};
+
+const origRenderAll = window.renderAll;
+window.renderAll = () => {
+  if (origRenderAll) origRenderAll();
+  const mChar = document.getElementById('manChar'), mOut = document.getElementById('manOutfit');
+  if (mChar) {
+    const curC = mChar.value;
+    mChar.innerHTML = '<option value="">-- Выберите героя --</option>';
+    window.db.characters.forEach(c => mChar.innerHTML += `<option value="${c.id}">${c.name}</option>`);
+    if (curC) { mChar.value = curC; window.updateManVariants(); }
+  }
+  if (mOut) {
+    const curO = mOut.value;
+    mOut.innerHTML = '<option value="">-- Без доп. комплекта одежды --</option>';
+    (window.db.outfits || []).forEach((o, i) => mOut.innerHTML += `<option value="${i}">${o.title}</option>`);
+    if (curO !== '') mOut.value = curO;
+  }
+};
+window.bootApp();
