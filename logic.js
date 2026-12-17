@@ -650,3 +650,117 @@ Reply STRICTLY in valid JSON without markdown:
     box.innerHTML = `<b>Ошибка:</b> ${e.message}<br><button onclick="skipPhotoReview()">Пропустить</button>`;
   }
 };
+
+window.bootApp = async () => {
+  try {
+    const data = await window.fetchMeta('database.json'); window.dbSha = data.sha;
+    const raw = JSON.parse(decodeURIComponent(escape(atob(data.content))));
+    window.db = { characters: raw.characters || [], timeline: raw.timeline || [], books: raw.books || [], outfits: raw.outfits || [], groups: raw.groups || [], settings: raw.settings || { style_anchor: "" } };
+    window.db.characters.forEach(c => { if (!c.photos) c.photos = []; });
+    document.getElementById('ghAnchor').value = window.db.settings.style_anchor || '';
+    if (window.renderAll) window.renderAll();
+    if (window.initBooks) await window.initBooks();
+    setStatus('База, гардероб и групповые фото подключены!', false);
+  } catch (e) { setStatus('Ошибка базы: ' + e.message, true); }
+  window.checkBalance();
+};
+
+window.onSaveCfg = async () => {
+  try {
+    const m = await window.fetchMeta('database.json'); window.dbSha = m.sha;
+    const c = JSON.parse(decodeURIComponent(escape(atob(m.content))));
+    if (c.characters) window.db = { characters: c.characters || [], timeline: c.timeline || [], books: c.books || [], outfits: c.outfits || [], groups: c.groups || [], settings: c.settings || {} };
+  } catch (e) {}
+  window.db.settings.style_anchor = document.getElementById('ghAnchor').value.trim();
+  await window.saveDB(); window.checkBalance();
+};
+
+window.confirmPhotoSave = async () => {
+  const { dataUrl, info } = window.curReview;
+  const active = [];
+  for (let i = 0; i < info.people.length; i++) {
+    const act = document.getElementById(`pAct_${i}`).value;
+    if (act === 'skip') continue;
+    let ch = null;
+    if (act === 'yes') ch = window.db.characters.find(c => c.id == info.people[i].matched_id);
+    else if (act === 'exist') ch = window.db.characters.find(c => c.id == document.getElementById(`pExist_${i}`).value);
+    else if (act === 'new') {
+      const nm = document.getElementById(`pNew_${i}`).value.trim();
+      if (!nm) return alert(`Введите имя для нового героя (Человек #${i + 1})`);
+      ch = { id: Date.now() + i, name: nm, base: '', photos: [] };
+      window.db.characters.push(ch);
+    }
+    if (ch) active.push({ i, ch, p: info.people[i], age: Number(document.getElementById(`pAge_${i}`).value) || 25, mode: document.getElementById(`pMode_${i}`).value, saveOut: document.getElementById(`pOutSave_${i}`).checked, outTitle: document.getElementById(`pOutTitle_${i}`).value.trim() });
+  }
+  if (!active.length) { window.uploadQueue.shift(); return window.processNextPhoto(); }
+
+  setStatus('Сохранение в закрытый сейф...', false);
+  const isGroup = active.length > 1;
+  const slug = active.map(a => `${(a.ch.name.replace(/[^a-zA-Z0-9]/g, '') || 'Hero')}_${a.age}`).join('_');
+  const fName = isGroup ? `groups/${slug}_${Date.now().toString().slice(-4)}.jpg` : `images/${slug}_${Date.now().toString().slice(-4)}.jpg`;
+
+  const up = await (await fetch(window.DATA_BASE + fName, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'photo', content: dataUrl.split(',')[1] }) })).json();
+  if (!up.content) return setStatus('Ошибка загрузки файла в GitHub', true);
+
+  active.forEach(a => {
+    if (!a.ch.base && a.p.body_prompt) a.ch.base = a.p.body_prompt;
+    a.ch.photos.push({
+      age: a.age, file: fName, mode: a.mode,
+      body_prompt: (a.mode === 'body' || a.mode === 'both') ? a.p.body_prompt : '',
+      full_prompt: (a.mode === 'full' || a.mode === 'both') ? a.p.full_prompt : '',
+      desc: a.mode === 'body' ? a.p.body_prompt : a.p.full_prompt
+    });
+    if (a.saveOut && a.p.outfit_prompt) {
+      if (!window.db.outfits) window.db.outfits = [];
+      window.db.outfits.push({ id: Date.now() + a.i, title: a.outTitle || 'Комплект', prompt: a.p.outfit_prompt });
+    }
+  });
+
+  if (isGroup) {
+    if (!window.db.groups) window.db.groups = [];
+    const gTitle = active.map(a => `${a.ch.name} (${a.age} л.)`).join(' + ');
+    window.db.groups.push({ id: Date.now(), title: gTitle, file: fName, prompt: info.group_prompt || active.map(a => a.p.full_prompt).join('; ') });
+  }
+
+  await window.saveDB();
+  window.uploadQueue.shift();
+  window.processNextPhoto();
+};
+
+(() => {
+  const mb = document.getElementById('manBox');
+  if (mb && !document.getElementById('manGroup')) {
+    mb.insertAdjacentHTML('beforeend', `<span class="lbl" style="margin-top:6px;">Или выберите групповое фото (соотношение ростов и возрастов):</span><select id="manGroup" onchange="buildGroupPrompt()"></select>`);
+  }
+})();
+
+window.buildGroupPrompt = async () => {
+  const gIdx = document.getElementById('manGroup').value;
+  const linksDiv = document.getElementById('photoLinks');
+  if (gIdx === '' || !window.db.groups[gIdx]) return;
+  const g = window.db.groups[gIdx];
+  const anchor = window.db.settings.style_anchor ? ', ' + window.db.settings.style_anchor : '';
+  const act = document.getElementById('manAction').value.trim();
+  document.getElementById('outPrompt').value = [g.prompt, act].filter(Boolean).join(', ') + anchor;
+  linksDiv.innerHTML = `<div class="card"><b>Группа: ${g.title}</b><br><img id="grpRefImg" style="max-width:160px;border-radius:6px;margin:8px 0;display:block;"><button onclick="downloadPrivatePhoto('${g.file}')">Скачать групповой референс</button></div>`;
+  try { document.getElementById('grpRefImg').src = await window.getPrivImg(g.file); } catch (e) {}
+};
+
+const prevRenderAll = window.renderAll;
+window.renderAll = () => {
+  if (prevRenderAll) prevRenderAll();
+  const mg = document.getElementById('manGroup');
+  if (mg) {
+    const cur = mg.value;
+    mg.innerHTML = '<option value="">-- Выберите групповой снимок --</option>';
+    (window.db.groups || []).forEach((g, i) => mg.innerHTML += `<option value="${i}">${g.title}</option>`);
+    if (cur !== '') mg.value = cur;
+  }
+  const cList = document.getElementById('charList');
+  if (cList && window.db.groups && window.db.groups.length) {
+    const gImgs = window.db.groups.map(g => `<div class="g-item" style="width:95px;"><img data-file="${g.file}"><div>${g.title}</div></div>`).join('');
+    cList.insertAdjacentHTML('beforeend', `<div class="card"><b>Групповые фото (${window.db.groups.length})</b><div class="gallery">${gImgs}</div></div>`);
+    document.querySelectorAll('img[data-file]').forEach(async img => { if (!img.src) try { img.src = await window.getPrivImg(img.getAttribute('data-file')); } catch (e) {} });
+  }
+};
+window.bootApp();
