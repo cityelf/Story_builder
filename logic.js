@@ -3176,3 +3176,18 @@ Reply STRICTLY in valid JSON without markdown:
     };
   };
 })();
+
+(() => {
+  const prevCall = window.callAI;
+  window.callAI = async (msgs, textOnly = false) => {
+    const c = msgs?.[0]?.content;
+    if (Array.isArray(c) && c[0]?.text && (c[0].text.includes('Analyze ALL people') || c[0].text.includes('Artistic cinema character'))) {
+      c[0].text += [
+        '\nSTRICT HAIR & NO-PROPS RULES:',
+        '1. In EVERY field (abs_prompt, body_prompt, nude_prompt, full_prompt), ALWAYS explicitly include exact hair color, hair length, hairstyle, eye color, and true height/build.',
+        '2. NEVER bake temporary poses, camera framing, or handheld objects from the reference photo (such as holding a smartphone, taking a mirror selfie, holding flowers/documents) into abs_prompt, body_prompt, or nude_prompt — describe ONLY the person\'s physical appearance.'
+      ].join('\n');
+    }
+    return await prevCall(msgs, textOnly);
+  };
+})();
