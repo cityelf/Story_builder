@@ -4725,3 +4725,123 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  window.buildFinalMediaPrompt = async (mode) => {
+    const bundle = window.collectRawSceneBundle ? window.collectRawSceneBundle() : '';
+    const fallback = (window.lastEnPrompt || document.getElementById('outPrompt').value || '').trim();
+    const sourceData = bundle.trim() || fallback;
+    if (!sourceData) return alert('Сначала выберите героев или сцену');
+
+    const lang = document.getElementById('outLang')?.value === 'ru' ? 'Russian' : 'English';
+    const sec = Math.max(2, Number(document.getElementById('vidDurationSec')?.value) || 15);
+    const clipsBox = document.getElementById('videoClipsBox');
+    if (clipsBox) clipsBox.innerHTML = '';
+    const out = document.getElementById('outPrompt');
+
+    if (window.setBusyState) window.setBusyState(true);
+
+    try {
+      // Режим ФОТО — один монолитный кадр
+      if (mode === 'photo') {
+        setStatus('ИИ собирает полный фото-промт со всеми канонами героев...', false);
+        const prompt = [
+          'You are an elite AI cinematography prompt writer.',
+          `Write ONE exhaustively detailed still-photograph prompt strictly in ${lang} (2000-3500 characters).`,
+          'STRICT RULES:',
+          '1. DO NOT SUMMARIZE OR COMPRESS CHARACTER APPEARANCES! Include the COMPLETE physical profile of EVERY character in ACTIVE CHARACTERS IN FRAME (facial structure, eyes, hair, build, height in cm, weight in kg, skin marks, exact clothing).',
+          '2. Freeze the peak dramatic moment into one crisp photographic composition with spatial placement, lighting, camera angle, and micro-expressions.',
+          '3. Remove all section headers (=== ... ===) and NEVER include meta-instructions like "no summarization". Return ONLY the final prompt text.',
+          '\nSOURCE DATA:\n' + sourceData
+        ].join('\n');
+
+        const res = await window.callAI([{ role: 'user', content: prompt }], true);
+        out.value = res.trim();
+        setStatus('Полный промт для ФОТО готов!', false);
+        return;
+      }
+
+      // Режим ВИДЕО — ЭТАП 1: Разбиваем ВСЮ сцену от начала до конца на план клипов по N секунд
+      const maxWords = Math.max(8, Math.floor(sec * 2.1));
+      setStatus(`Этап 1/2: Разбиваю всю сцену на точный план клипов по ${sec} сек...`, false);
+
+      const sIdx = document.getElementById('selScene')?.value || document.getElementById('selContScene')?.value || '';
+      const sceneObj = (sIdx !== '' && window.db.timeline?.[sIdx]) ? window.db.timeline[sIdx] : null;
+      const plotOnly = sceneObj
+        ? `Scene Title: ${sceneObj.title}\nStoryboard:\n${sceneObj.prompt || sceneObj.action || ''}\nOriginal Source Text:\n${sceneObj.raw_text || ''}`
+        : sourceData;
+
+      const planPrompt = [
+        'You are a master film editor and script supervisor.',
+        `Divide the ENTIRE scene below from the very first word to the very last action into sequential ${sec}-second video clips so NOTHING is skipped or cut off.`,
+        'TIMING RULES:',
+        `1. Natural speech takes ~2.0 words/sec + pauses. Put AT MOST ~${maxWords} spoken words per ${sec}-second clip alongside physical actions.`,
+        '2. NEVER break a sentence in the middle! Break strictly between completed sentences or completed physical beats.',
+        '3. Cover 100% of the scene text until the final line/action.',
+        'Output ONLY a raw JSON object starting with { and ending with }:',
+        `{"beats":[{"num":1,"summary":"Кратко что происходит на русском","exact_text":"Exact actions and 100% verbatim dialogue lines assigned to this ${sec}s clip"}]}`,
+        '\nFULL SCENE TO SPLIT:\n' + plotOnly
+      ].join('\n');
+
+      const planRaw = await window.callAI([{ role: 'user', content: planPrompt }], true);
+      const planData = JSON.parse(planRaw);
+      const beats = Array.isArray(planData?.beats) ? planData.beats : [];
+      if (!beats.length) throw new Error('Не удалось построить план нарезки сцены');
+
+      // Извлекаем только каноны, локацию, камеру и свет (без дублирования всего текста сцены)
+      const staticContext = sourceData.split('=== SCENE ACTION & DIALOGUE:')[0].trim();
+
+      window._generatedClips = [];
+      if (clipsBox) {
+        clipsBox.innerHTML = `<div id="clipsHeaderInfo" style="font-size:13px;color:#ffb74d;margin:6px 0;">🎬 Вся сцена разбита на <b>${beats.length} клипов по ${sec} сек</b>. Собираю каждый с полными канонами...</div>`;
+      }
+
+      // ЭТАП 2: Генерируем каждый клип по очереди в максимальном качестве и объёме
+      let prevEndState = 'Opening shot of the scene.';
+      for (let i = 0; i < beats.length; i++) {
+        if (window._stopRequested) break;
+        const beat = beats[i];
+        setStatus(`Этап 2/2: Собираю Клип #${i + 1} из ${beats.length} (${sec} сек)...`, false);
+
+        const clipPrompt = [
+          'You are an elite AI film director and visual prompt architect.',
+          `Write ONE complete, self-contained, ultra-detailed ${sec}-second video generation prompt strictly in ${lang} (1800 to 2800 characters).`,
+          'MANDATORY RULES:',
+          '1. FULL CHARACTER FIDELITY: Embed the COMPLETE, unabridged physical description of EVERY character present in this clip (facial structure, eyes, hair, height in cm, weight in kg, moles/scars, and exact outfit from ACTIVE CHARACTERS IN FRAME). NEVER summarize characters as "a strong man" or "athletic man".',
+          '2. SEAMLESS CONTINUITY: Continue smoothly from the previous clip ending state: ' + prevEndState,
+          `3. EXACT BEAT & VERBATIM DIALOGUE: Cover ONLY the events and exact spoken lines assigned to THIS ${sec}-second clip (0s to ${sec}s). Keep every spoken line 100% verbatim with the speaker clearly labeled (e.g., Алексей говорит: «...» / Alexey says: "...") and lip-sync/micro-expressions.`,
+          '4. STERILE OUTPUT: Remove all === headers and NEVER write meta-comments like "no summarization" or "every character receives...". Return ONLY the pure, ready-to-paste video prompt text.',
+          '\nCHARACTERS, LOCATION, CAMERA & LIGHTING:\n' + staticContext,
+          `\nASSIGNED BEAT FOR CLIP #${i + 1} (${sec}s):\n${beat.exact_text}`
+        ].join('\n');
+
+        const finalClipText = (await window.callAI([{ role: 'user', content: clipPrompt }], true)).trim();
+        prevEndState = `End of Clip #${i + 1}: ${beat.summary || beat.exact_text.slice(-180)}`;
+
+        const clipObj = { clip_num: i + 1, duration: sec, summary: beat.summary || '', prompt: finalClipText };
+        window._generatedClips.push(clipObj);
+
+        if (i === 0) out.value = finalClipText;
+
+        if (clipsBox) {
+          clipsBox.insertAdjacentHTML('beforeend', `
+            <div class="card" style="padding:8px;margin-bottom:6px;border-color:#2e7d32;">
+              <div style="font-size:12px;color:#90caf9;margin-bottom:4px;"><b>Клип #${i + 1} из ${beats.length} (${sec} сек):</b> ${clipObj.summary}</div>
+              <textarea rows="5" readonly style="font-size:12px;margin-bottom:6px;background:#141414;">${clipObj.prompt}</textarea>
+              <button type="button" id="btnCopyClip_${i}" class="clip-copy-btn" onclick="copyClipPrompt(${i})" style="margin:0;padding:8px;font-size:13px;">📋 Скопировать Клип #${i + 1}</button>
+            </div>`);
+        }
+      }
+
+      if (!window._stopRequested) {
+        const hdr = document.getElementById('clipsHeaderInfo');
+        if (hdr) hdr.innerHTML = `✅ <b>Вся сцена полностью собрана: ${window._generatedClips.length} клипов по ${sec} сек!</b>`;
+        setStatus(`Готово! Собраны все ${window._generatedClips.length} клипов по ${sec} сек!`, false);
+      }
+    } catch (e) {
+      if (!window._stopRequested) setStatus('Ошибка сборки видео: ' + e.message, true);
+    } finally {
+      if (window.setBusyState) window.setBusyState(false);
+    }
+  };
+})();
