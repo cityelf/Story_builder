@@ -2362,3 +2362,60 @@ window.refinePromptWithAI = async () => {
     setStatus('Ошибка сборки ИИ: ' + e.message, true);
   }
 };
+
+(() => {
+  const origCall = window.callAI;
+  window.callAI = async (msgs, textOnly = false) => {
+    const c = msgs?.[0]?.content;
+    if (Array.isArray(c) && c[0]?.text?.includes('Analyze ALL people')) {
+      c[0].text = c[0].text.replace(
+        '"group_prompt":',
+        '"scene_title": "Короткое название фона/места на русском (пусто, если фон однотонный)", "scene_prompt": "Detailed English description (800-1100 chars) of ONLY background setting, architecture, interior/exterior, lighting, and surfaces where characters can stand/sit. ZERO people or clothes (empty if plain studio).", "group_prompt":'
+      );
+    }
+    const res = await origCall(msgs, textOnly);
+    if (Array.isArray(c) && c[0]?.text?.includes('scene_prompt')) {
+      try { window._lastScene = JSON.parse(res.replace(/`{3}json|`{3}/g, '').trim()); } catch (e) { window._lastScene = null; }
+    }
+    return res;
+  };
+
+  const origProc = window.processNextPhoto;
+  window.processNextPhoto = async () => {
+    window._lastScene = null;
+    await origProc();
+    const box = document.getElementById('photoReviewBox');
+    const sc = window._lastScene;
+    const btn = box?.querySelector('button.green');
+    if (box && btn && sc?.scene_prompt?.trim() && !document.getElementById('pSceneSave')) {
+      btn.insertAdjacentHTML('beforebegin', `<div style="border:1px solid #1976d2;padding:8px;border-radius:6px;margin-bottom:8px;background:#101820;">
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;margin-bottom:6px;color:#90caf9;">
+          <input type="checkbox" id="pSceneSave" checked style="width:auto;margin:0;"> Сохранить локацию с фото (без людей):
+        </label>
+        <input id="pSceneTitle" value="${(sc.scene_title || 'Сцена с фото').replace(/"/g, '&quot;')}">
+      </div>`);
+    }
+  };
+
+  const origConf = window.confirmPhotoSave;
+  window.confirmPhotoSave = async () => {
+    const save = document.getElementById('pSceneSave')?.checked;
+    const title = document.getElementById('pSceneTitle')?.value.trim() || 'Сцена с фото';
+    const prompt = window._lastScene?.scene_prompt?.trim() || '';
+    await origConf();
+    if (save && prompt) {
+      if (!window.db.locations) window.db.locations = [];
+      window.db.locations.push({ id: Date.now() + 99, title, file: '', prompt });
+      await window.saveDB();
+    }
+  };
+
+  const origBuild = window.buildManualPrompt;
+  window.buildManualPrompt = async () => {
+    await origBuild();
+    window.currentActiveRefs = (window.currentActiveRefs || []).filter(r => r.file);
+    document.querySelectorAll('#photoLinks .card').forEach(c => {
+      if (c.innerHTML.includes("downloadPrivatePhoto('')")) c.remove();
+    });
+  };
+})();
