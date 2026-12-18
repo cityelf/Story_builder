@@ -3191,3 +3191,100 @@ Reply STRICTLY in valid JSON without markdown:
     return await prevCall(msgs, textOnly);
   };
 })();
+
+(() => {
+  const prevAdd = window.addHeroToCast;
+  window.addHeroToCast = () => {
+    if (prevAdd) prevAdd();
+    const outSel = document.getElementById('manOutfit');
+    const safeSel = document.getElementById('manSafeFraming');
+    if (outSel) outSel.value = '';
+    if (safeSel) safeSel.value = '';
+    if (window.buildManualPrompt) window.buildManualPrompt();
+  };
+
+  const prevConfirm = window.confirmPhotoSave;
+  window.confirmPhotoSave = async () => {
+    const prevGrpLen = (window.db.groups || []).length;
+    await prevConfirm();
+    if ((window.db.groups || []).length > prevGrpLen) {
+      const lastG = window.db.groups[window.db.groups.length - 1];
+      if (lastG?.scale_prompt) {
+        lastG.scale_prompt = lastG.scale_prompt
+          .replace(/[^.]*\b(age|year|teen|adolescent|twenties|thirties|разница|возраст|подрост|двадцат|тридцат)[^.]*\./gi, '')
+          .trim();
+        await window.saveDB();
+      }
+    }
+  };
+
+  window.buildManualPrompt = async () => {
+    const list = window.sceneCast.length ? window.sceneCast : (window.buildHeroChunk() ? [window.buildHeroChunk()] : []);
+    const g = window.db.groups?.[document.getElementById('manGroup')?.value];
+    const gMode = document.getElementById('manGroupMode')?.value || 'full';
+    const loc = window.db.locations?.[document.getElementById('manLoc')?.value];
+    const locPlace = document.getElementById('manLocPlace')?.value.trim() || '';
+    const sceneIdx = document.getElementById('selScene')?.value;
+    const sceneObj = (sceneIdx !== '' && sceneIdx !== undefined) ? window.db.timeline?.[sceneIdx] : null;
+    const cam = document.getElementById('manCam')?.value || '';
+    const light = document.getElementById('manLight')?.value || '';
+    const act = document.getElementById('manAction')?.value.trim() || '';
+    const anchor = window.db.settings.style_anchor || '';
+    if (!list.length && !g && !loc && !sceneObj && !act) return;
+
+    let parts = list.map(x => x.prompt);
+
+    if (g) {
+      if (gMode === 'scale' && g.scale_prompt) {
+        const cleanRatio = g.scale_prompt
+          .replace(/[^.]*\b(age|year|teen|adolescent|twenties|thirties|разница|возраст|подрост|двадцат|тридцат)[^.]*\./gi, '')
+          .trim();
+        const agedList = list.filter(x => typeof x.age === 'number');
+        const exactAges = agedList.length >= 2
+          ? `EXACT AGES: ${agedList.map(x => `${x.name} is a ${x.age}-year-old adult`).join(', ')}. `
+          : '';
+        parts.push(`${exactAges}HEIGHT & BUILD PROPORTIONS ONLY (ignore reference clothes/poses): ${cleanRatio}`);
+      } else {
+        parts.push(g.prompt);
+      }
+    }
+
+    if (loc) {
+      const placeRule = locPlace
+        ? ` Characters are positioned in this space: ${locPlace}.`
+        : ' Characters are naturally integrated into this environment.';
+      parts.push(`[LOCATION: ${loc.title}] ${loc.prompt}.${placeRule}`);
+    }
+
+    if (sceneObj) {
+      parts.push(`[SCENE: ${sceneObj.title}] ${sceneObj.prompt || sceneObj.action || ''}`);
+    }
+
+    if (act) parts.push(act);
+    if (cam) parts.push(`CAMERA: ${cam}`);
+    if (light) parts.push(`LIGHTING: ${light}`);
+    if (anchor) parts.push(anchor);
+
+    const rawJoined = parts.filter(Boolean).join(', ');
+    window.lastEnPrompt = rawJoined;
+    document.getElementById('outPrompt').value = rawJoined;
+
+    const linksDiv = document.getElementById('photoLinks');
+    linksDiv.innerHTML = '';
+    const allRefs = [
+      ...list.filter(x => x.file),
+      ...(g ? [{ name: 'Группа: ' + g.title, age: '', file: g.file }] : []),
+      ...(loc && loc.file ? [{ name: 'Локация: ' + loc.title, age: '', file: loc.file }] : [])
+    ];
+    window.currentActiveRefs = allRefs;
+    for (let i = 0; i < allRefs.length; i++) {
+      const r = allRefs[i];
+      linksDiv.innerHTML += `<div class="card"><b>${r.name}</b> ${r.age ? '(~' + r.age + ' л.)' : ''}:<br><img id="mRef_${i}" style="max-width:120px;border-radius:6px;margin:8px 0;display:block;"><button type="button" onclick="downloadPrivatePhoto('${r.file}')">Скачать референс</button></div>`;
+      try { document.getElementById(`mRef_${i}`).src = await window.getPrivImg(r.file); } catch (e) {}
+    }
+
+    if (document.getElementById('outLang')?.value === 'ru' && window.applyOutLang) {
+      await window.applyOutLang();
+    }
+  };
+})();
