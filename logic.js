@@ -3071,3 +3071,108 @@ Reply STRICTLY in valid JSON without markdown:
     };
   };
 })();
+
+(() => {
+  window.getLiveModels = async (visionOnly = false) => {
+    try {
+      const d = await (await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL21vZGVscw=='))).json();
+      const list = (d?.data || []).map(x => x.id).filter(id =>
+        !/google|openai|anthropic|claude|gemini|gpt-|audio|realtime|embed|tts|whisper|image|flux|midjourney|dall|mini|nano/i.test(id)
+      );
+      const vRx = /grok|vl|pixtral|vision|llama-3\.2-90b/i;
+      const tRx = /grok|qwen|deepseek|mistral/i;
+      const filtered = list.filter(id => visionOnly ? vRx.test(id) : tRx.test(id));
+      const rank = (id) => {
+        if (/grok/i.test(id)) return 0;
+        if (/qwen.*(72b|max|plus|vl)/i.test(id)) return 1;
+        if (/pixtral|mistral|deepseek/i.test(id)) return 2;
+        return 3;
+      };
+      return filtered.sort((a, b) => rank(a) - rank(b));
+    } catch (e) {
+      return visionOnly
+        ? ['x-ai/grok-2-vision-1212', 'qwen/qwen-2.5-vl-72b-instruct', 'mistralai/pixtral-large-2411']
+        : ['x-ai/grok-3-beta', 'qwen/qwen-max', 'deepseek/deepseek-chat', 'mistralai/mistral-large-2411'];
+    }
+  };
+
+  (async () => {
+    const live = await window.getLiveModels(true);
+    window.CENSOR_LADDER = live;
+    const sel = document.getElementById('aiModel');
+    if (sel && live.length) {
+      sel.innerHTML = live.map(id => `<option value="${id}">${id}</option>`).join('');
+      const saved = localStorage.getItem('ai_model');
+      sel.value = live.includes(saved) ? saved : live[0];
+      localStorage.setItem('ai_model', sel.value);
+    }
+  })();
+
+  window.editCharPhoto = (cid, idx) => {
+    const c = window.db.characters.find(x => x.id == cid);
+    const p = c?.photos?.[idx];
+    if (!c || !p) return;
+    let ed = document.getElementById('inlinePhotoEditor');
+    if (!ed) {
+      ed = document.createElement('div'); ed.id = 'inlinePhotoEditor'; ed.className = 'card';
+      ed.style.borderColor = '#ff9800';
+      document.getElementById('charList').before(ed);
+    }
+    ed.innerHTML = `<b>Правка: ${c.name} (${p.age} л.)</b>
+      <span class="lbl">Постоянные черты героя (для всех возрастов):</span><textarea id="edCAbs" rows="2">${c.abs_prompt || c.base || ''}</textarea>
+      <span class="lbl">Возраст на этом фото:</span><input id="edPAge" type="number" min="18" value="${Math.max(18, Number(p.age) || 23)}">
+      <input id="edPFacts" placeholder="Факты для этого фото (напр.: беременность 8 месяцев, рост по плечо)">
+      <button type="button" id="edPRegen" style="margin-bottom:10px;">✨ Переписать через ИИ (все 3 поля)</button>
+      <span class="lbl">1. Без одежды (силуэт, лицо, родинки):</span><textarea id="edPBody" rows="3">${p.body_prompt || ''}</textarea>
+      <span class="lbl">2. Художественная нагота:</span><textarea id="edPNude" rows="3">${p.nude_prompt || ''}</textarea>
+      <span class="lbl">3. В родной одежде с фото:</span><textarea id="edPFull" rows="3">${p.full_prompt || ''}</textarea>
+      <button class="green" id="edPSave">Сохранить правку</button>
+      <button type="button" onclick="this.parentElement.remove()" style="background:#555;">Отмена</button>`;
+    ed.scrollIntoView({ behavior: 'smooth' });
+
+    document.getElementById('edPRegen').onclick = async () => {
+      const age = Math.max(18, Number(document.getElementById('edPAge').value) || Number(p.age) || 23);
+      const facts = document.getElementById('edPFacts').value.trim();
+      const absBase = document.getElementById('edCAbs').value.trim();
+      setStatus('Grok / Qwen переписывает все 3 варианта...', false);
+      try {
+        const imgUrl = await window.getPrivImg(p.file);
+        const prompt = `Artistic cinema character reference analysis for "${c.name}".
+MANDATORY VERIFIED FACTS (MUST BE IN THE FIRST SENTENCE OF ALL FIELDS, NEVER CONTRADICT):
+- Exact age: ${age} years old adult woman.
+- Permanent traits: ${absBase || 'petite, short stature'}.
+${facts ? '- Current state/facts: ' + facts : ''}
+RULES:
+1. NEVER write "tall" or "above average height" unless explicitly stated; respect petite/short stature.
+2. State "${age}-year-old adult" and pregnancy/belly details in the OPENING sentence of ALL THREE fields.
+3. Never mention other people standing nearby in the photo.
+Reply STRICTLY in valid JSON without markdown:
+{
+  "body_prompt": "Detailed English description (900-1200 chars) of face, hair, petite/true stature, pregnant belly silhouette, and visible skin marks, ZERO clothes.",
+  "nude_prompt": "Detailed artistic classical figure study in English (900-1200 chars) of the unclothed ${age}-year-old woman's natural anatomy, pregnant belly curve, skin texture, moles/scars, and proportions, ZERO clothes.",
+  "full_prompt": "Detailed English description (1000-1300 chars) combining exact face, ${age}-year-old age, stature, pregnant belly PLUS the outfit worn on the photo."
+}`;
+        const raw = await window.callAI([{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: imgUrl } }] }]);
+        const m = raw.match(/\{[\s\S]*\}/);
+        const info = JSON.parse(m ? m[0] : raw);
+        if (info.body_prompt) document.getElementById('edPBody').value = info.body_prompt;
+        if (info.nude_prompt) document.getElementById('edPNude').value = info.nude_prompt;
+        if (info.full_prompt) document.getElementById('edPFull').value = info.full_prompt;
+        setStatus('Все 3 варианта готовы! Нажмите «Сохранить правку»', false);
+      } catch (e) { setStatus('Ошибка ИИ: ' + e.message, true); }
+    };
+
+    document.getElementById('edPSave').onclick = async () => {
+      const newAbs = document.getElementById('edCAbs').value.trim();
+      c.abs_prompt = newAbs;
+      c.base = newAbs;
+      p.age = Math.max(18, Number(document.getElementById('edPAge').value) || Number(p.age) || 23);
+      p.body_prompt = document.getElementById('edPBody').value.trim();
+      p.nude_prompt = document.getElementById('edPNude').value.trim();
+      p.full_prompt = document.getElementById('edPFull').value.trim();
+      p.desc = p.body_prompt || p.nude_prompt || p.full_prompt;
+      ed.remove();
+      await window.saveDB();
+    };
+  };
+})();
