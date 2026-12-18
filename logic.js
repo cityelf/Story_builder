@@ -1993,3 +1993,153 @@ Reply STRICTLY in valid JSON where keys are exact names and values are English p
   await window.saveDB();
   setStatus('Каноничные образы по книге сохранены!', false);
 };
+
+window.aiSelfUpdate = async () => {
+  const path = document.getElementById('updTarget').value;
+  const task = document.getElementById('updPrompt').value.trim();
+  if (!task) return alert('Введите задачу');
+  if (!confirm('Внимание: ИИ перезапишет файл целиком. Продолжить?')) return;
+  try {
+    setStatus('ИИ пишет код (подбор модели)...', false);
+    const target = path === 'app.js' ? 'logic.js' : path;
+    const res = await fetch(CODE_BASE + target + '?t=' + Date.now(), { headers: getHeaders() });
+    const old = res.ok ? decodeURIComponent(escape(atob((await res.json()).content.replace(/\n/g, '')))) : '';
+    const reply = await window.callAI([
+      { role: 'user', content: 'Task: ' + task + '\nReturn ONLY valid complete JS/HTML code without markdown fences.\n\nCurrent code:\n' + old }
+    ], true);
+    const clean = reply.replace(/^```[a-z]*\n?|```$/gi, '').trim();
+    if (!clean) throw new Error('Пустой ответ от ИИ');
+    await updateRepoFile(target, clean);
+  } catch (e) { setStatus('Ошибка: ' + e.message, true); }
+};
+
+window.pasteToUpdater = async () => {
+  const target = document.getElementById('updRawCode') || document.getElementById('updPrompt');
+  if (!target) return;
+  try {
+    const txt = await navigator.clipboard.readText();
+    if (!txt) return alert('Буфер обмена пуст');
+    target.value = txt;
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+    setStatus('Вставлено из буфера (' + txt.length + ' симв.)', false);
+  } catch (e) {
+    target.focus();
+    setStatus('Нажмите «Вставить» в меню поля (браузер требует ручной вставки)', true);
+  }
+};
+
+window.exportProjectStructure = async () => {
+  setStatus('Сборка дампа структуры проекта...', false);
+  try {
+    const lines = [
+      '=== PROJECT STRUCTURE & CONTEXT DUMP ===',
+      'Date: ' + new Date().toISOString(),
+      'URL: ' + location.href,
+      ''
+    ];
+
+    const safeFetchJson = async (url) => {
+      const r = await fetch(url, { headers: getHeaders() });
+      return r.ok ? await r.json() : null;
+    };
+
+    const builderFiles = await safeFetchJson(CODE_BASE.replace(/\/$/, '') + '?t=' + Date.now());
+    lines.push('--- REPO: Story_builder ---');
+    if (Array.isArray(builderFiles)) {
+      builderFiles.forEach(f => lines.push(`[${f.type}] ${f.name} (${f.size} B)`));
+    }
+    lines.push('');
+
+    const dataFiles = await safeFetchJson(window.DATA_BASE.replace(/\/$/, '') + '?t=' + Date.now());
+    lines.push('--- REPO: Story_data (root) ---');
+    if (Array.isArray(dataFiles)) {
+      dataFiles.forEach(f => lines.push(`[${f.type}] ${f.name}`));
+    }
+    lines.push('');
+
+    lines.push('--- DATABASE SUMMARY (database.json) ---');
+    lines.push('Style anchor: ' + (window.db?.settings?.style_anchor || ''));
+    lines.push('Characters (' + (window.db?.characters?.length || 0) + '):');
+    (window.db?.characters || []).forEach(c => {
+      const ages = (c.photos || []).map(p => `${p.age}л[${p.mode || 'std'}]:${p.file}`).join(', ');
+      lines.push(`  - ${c.name} (id:${c.id}) | photos: ${ages || 'нет'} | book_canon: ${c.book_prompt ? 'да' : 'нет'}`);
+    });
+    lines.push('Outfits (' + (window.db?.outfits?.length || 0) + '): ' + (window.db?.outfits || []).map(o => o.title).join(', '));
+    lines.push('Groups (' + (window.db?.groups?.length || 0) + '): ' + (window.db?.groups || []).map(g => `${g.title} (${g.file})`).join(', '));
+    lines.push('Locations (' + (window.db?.locations?.length || 0) + '): ' + (window.db?.locations || []).map(l => `${l.title} (${l.file})`).join(', '));
+    lines.push('Books (' + (window.db?.books?.length || 0) + '): ' + (window.db?.books || []).map(b => `${b.title} (${b.file})`).join(', '));
+    lines.push('Timeline scenes: ' + (window.db?.timeline?.length || 0));
+    lines.push('');
+
+    const domIds = Array.from(document.querySelectorAll('[id]')).map(el => `#${el.id}(${el.tagName.toLowerCase()})`);
+    lines.push('--- ACTIVE DOM IDs ---');
+    lines.push(domIds.join(', '));
+    lines.push('');
+
+    for (const fname of ['index.html', 'logic.js']) {
+      const meta = await safeFetchJson(CODE_BASE + fname + '?t=' + Date.now());
+      if (meta?.content) {
+        const code = decodeURIComponent(escape(atob(meta.content.replace(/\n/g, ''))));
+        lines.push(`================ FILE: ${fname} (${code.length} chars) ================`);
+        lines.push(code);
+        lines.push('');
+      }
+    }
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `Story_dump_${new Date().toISOString().slice(0, 10)}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(a.href);
+    setStatus('Структура и код выгружены в .txt!', false);
+  } catch (e) { setStatus('Ошибка выгрузки: ' + e.message, true); }
+};
+
+(() => {
+  const targetSel = document.getElementById('updTarget');
+  const rawBox = document.getElementById('updRawCode');
+  const promptBox = document.getElementById('updPrompt');
+  const appendBtn = document.getElementById('btnAppend');
+  const aiBtn = document.querySelector('button[onclick*="aiSelfUpdate"]');
+  const firstField = rawBox || promptBox;
+  if (!targetSel || !firstField) return;
+
+  if (!document.getElementById('updTopControls')) {
+    const bar = document.createElement('div');
+    bar.id = 'updTopControls';
+    bar.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin:8px 0;';
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:6px;';
+
+    const btnPaste = document.createElement('button');
+    btnPaste.type = 'button';
+    btnPaste.textContent = '📋 Вставить из буфера';
+    btnPaste.style.cssText = 'flex:1;margin:0;background:#37474f;';
+    btnPaste.onclick = window.pasteToUpdater;
+
+    const btnDump = document.createElement('button');
+    btnDump.type = 'button';
+    btnDump.textContent = '📦 Выгрузить структуру';
+    btnDump.style.cssText = 'flex:1;margin:0;background:#1565c0;';
+    btnDump.onclick = window.exportProjectStructure;
+
+    row.appendChild(btnPaste);
+    row.appendChild(btnDump);
+    bar.appendChild(row);
+
+    if (appendBtn) {
+      appendBtn.style.margin = '0';
+      bar.appendChild(appendBtn);
+    }
+    if (aiBtn) {
+      aiBtn.style.margin = '0';
+      bar.appendChild(aiBtn);
+    }
+
+    firstField.before(bar);
+  }
+})();
