@@ -3353,3 +3353,166 @@ Reply STRICTLY in valid JSON without markdown:
     } catch (e) { setStatus('Ошибка сборки: ' + e.message, true); }
   };
 })();
+
+(() => {
+  const ta = document.getElementById('fullStory');
+  const fragBtn = document.querySelector('button[onclick*="aiAnalyzeFragment"]');
+  if (!ta || !fragBtn || document.getElementById('paraNavBar')) return;
+
+  ta.rows = 12;
+  ta.style.lineHeight = '1.45';
+
+  ta.insertAdjacentHTML('beforebegin', `
+    <div id="paraNavBar" style="display:flex;gap:6px;margin-bottom:8px;">
+      <button type="button" onclick="selOnePara()" style="flex:1;padding:8px 4px;font-size:13px;margin:0;">¶ Абзац</button>
+      <button type="button" onclick="addNextPara()" style="flex:1;padding:8px 4px;font-size:13px;margin:0;">+ След. абзац</button>
+      <button type="button" onclick="skipOnePara()" style="flex:1;padding:8px 4px;font-size:13px;margin:0;">⏭ Пропустить</button>
+    </div>`);
+
+  fragBtn.insertAdjacentHTML('afterend', `
+    <div id="contStoryBox" style="border:1px solid #ef6c00;border-radius:8px;padding:8px;margin-top:6px;background:#181410;">
+      <div id="contInfo" style="font-size:12px;color:#ffb74d;margin-bottom:6px;">Непрерывная история: готов кусок «Полный 1»</div>
+      <button type="button" id="btnContNext" onclick="buildContinuousPart()" style="margin:0 0 6px 0;">🎬 Собрать непрерывный кусок «Полный 1»</button>
+      <button type="button" onclick="resetContProgress()" style="padding:6px;font-size:12px;margin:0;opacity:0.8;">↺ Сбросить счётчик и позицию на начало</button>
+    </div>`);
+
+  const getCont = () => {
+    if (!window.db.settings) window.db.settings = {};
+    if (!window.db.settings.cont) window.db.settings.cont = { part: 0, pos: 0, num: 1, tail: '' };
+    return window.db.settings.cont;
+  };
+
+  window.updContUI = () => {
+    const c = getCont();
+    const info = document.getElementById('contInfo');
+    const btn = document.getElementById('btnContNext');
+    if (info) info.textContent = `Непрерывная история: далее «Полный ${c.num}» (с позиции ${c.pos} симв.)`;
+    if (btn) btn.textContent = `🎬 Собрать непрерывный кусок «Полный ${c.num}»`;
+  };
+
+  const nextParaBounds = (txt, fromPos) => {
+    let s = fromPos;
+    while (s < txt.length && /\s/.test(txt[s])) s++;
+    if (s >= txt.length) return null;
+    const lineStart = txt.lastIndexOf('\n', s);
+    s = lineStart === -1 ? 0 : lineStart + 1;
+    let e = txt.indexOf('\n', s);
+    if (e === -1) e = txt.length;
+    return [s, e];
+  };
+
+  window.selOnePara = () => {
+    const txt = ta.value;
+    if (!txt) return;
+    const startFrom = ta.selectionStart || getCont().pos || 0;
+    const b = nextParaBounds(txt, startFrom);
+    if (!b) return setStatus('Конец текста части', true);
+    ta.focus();
+    ta.setSelectionRange(b[0], b[1]);
+  };
+
+  window.addNextPara = () => {
+    const txt = ta.value;
+    if (!txt) return;
+    if (ta.selectionStart === ta.selectionEnd) return window.selOnePara();
+    const b = nextParaBounds(txt, ta.selectionEnd + 1);
+    if (!b) return setStatus('Достигнут конец текста', true);
+    ta.focus();
+    ta.setSelectionRange(ta.selectionStart, b[1]);
+  };
+
+  window.skipOnePara = () => {
+    const txt = ta.value;
+    if (!txt) return;
+    const from = ta.selectionEnd > ta.selectionStart ? ta.selectionEnd + 1 : (ta.selectionStart || getCont().pos || 0) + 1;
+    const b = nextParaBounds(txt, from);
+    if (!b) return setStatus('Больше абзацев нет', true);
+    ta.focus();
+    ta.setSelectionRange(b[0], b[1]);
+  };
+
+  window.resetContProgress = async () => {
+    if (!confirm('Сбросить нумерацию на «Полный 1» и вернуть позицию в начало текущей части?')) return;
+    const part = Number(document.getElementById('bookPartSel')?.value || 0);
+    window.db.settings.cont = { part, pos: 0, num: 1, tail: '' };
+    ta.setSelectionRange(0, 0);
+    window.updContUI();
+    await window.saveDB();
+  };
+
+  window.buildContinuousPart = async () => {
+    const txt = ta.value;
+    if (!txt) return alert('Сначала откройте часть книги');
+    const part = Number(document.getElementById('bookPartSel')?.value || 0);
+    const c = getCont();
+    if (c.part !== part) { c.part = part; c.pos = 0; c.tail = ''; }
+
+    let s = ta.selectionStart, e = ta.selectionEnd;
+    if (s === e) {
+      s = c.pos;
+      while (s < txt.length && /\s/.test(txt[s])) s++;
+      if (s >= txt.length) return alert('Эта часть книги пройдена до конца! Переключитесь на следующую часть.');
+      e = Math.min(txt.length, s + 1500);
+      if (e < txt.length) {
+        const nl = txt.indexOf('\n', e);
+        if (nl !== -1 && nl - s < 2600) e = nl;
+      }
+      ta.setSelectionRange(s, e);
+    }
+
+    const chunk = txt.slice(s, e).trim();
+    if (!chunk) return alert('Выделенный кусок пуст');
+
+    const seqNum = c.num;
+    setStatus(`ИИ собирает «Полный ${seqNum}» с привязкой к прошлому куску...`, false);
+
+    try {
+      const chars = (window.db.characters || []).map(x => ({
+        name: x.name,
+        photos: (x.photos || []).map(p => ({ age: p.age, file: p.file }))
+      }));
+      const prevCtx = c.tail ? `PREVIOUS SCENE ENDING (continue seamlessly from this exact moment without repeating it):\n"${c.tail}"\n\n` : '';
+      const prompt = [
+        'You are adapting a novel into a continuous, uninterrupted sequence of detailed visual scenes for AI video generation.',
+        prevCtx + 'STRICT RULES:',
+        '1. Preserve 100% of chronological events, micro-actions, body language, emotions, environment details, and exact dialogue from the CURRENT FRAGMENT. Never summarize or cut.',
+        '2. Ensure smooth visual continuity from the previous scene ending.',
+        '3. Write rich English visual staging (1500-4000 chars).',
+        'Characters DB: ' + JSON.stringify(chars),
+        'Reply STRICTLY in valid JSON without markdown:',
+        '{"title":"короткое название эпизода на русском","prompt":"Full detailed English visual scene preserving every action and dialogue","refs":[{"charName":"name","age":number,"file":"exact file from DB or empty"}]}',
+        '\nCURRENT FRAGMENT:\n' + chunk
+      ].join('\n');
+
+      const raw = await window.callAI([{ role: 'user', content: prompt }], true);
+      const m = raw.match(/\{[\s\S]*\}/);
+      const p = JSON.parse(m ? m[0] : raw);
+
+      const fullTitle = `Полный ${seqNum}${p.title ? ': ' + p.title : ''}`;
+      window.db.timeline.push({
+        id: Date.now(),
+        title: fullTitle,
+        prompt: p.prompt,
+        raw_text: chunk,
+        refs: p.refs || []
+      });
+
+      c.pos = e;
+      c.num = seqNum + 1;
+      c.tail = chunk.slice(-400);
+      await window.saveDB();
+
+      ta.focus();
+      ta.setSelectionRange(e, e);
+      window.updContUI();
+      document.getElementById('selScene').value = window.db.timeline.length - 1;
+      await window.buildPrompt();
+      showTab('gen', document.querySelectorAll('.tab')[0]);
+      setStatus(`Сохранено: «${fullTitle}»! Следующий пойдёт с символа ${e}`, false);
+    } catch (err) {
+      setStatus('Ошибка сборки: ' + err.message, true);
+    }
+  };
+
+  setTimeout(window.updContUI, 1000);
+})();
