@@ -4238,3 +4238,21 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  const origParse = JSON.parse;
+  JSON.parse = function(text, reviver) {
+    try {
+      return origParse.call(this, text, reviver);
+    } catch (e) {
+      if (typeof text === 'string') {
+        let s = text.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```json|```/gi, '').trim();
+        const a = s.indexOf('{'), b = s.lastIndexOf('}');
+        if (a !== -1 && b > a) {
+          return origParse.call(this, s.slice(a, b + 1), reviver);
+        }
+      }
+      throw e;
+    }
+  };
+})();
