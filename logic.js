@@ -2898,3 +2898,88 @@ window.refinePromptWithAI = async () => {
     return await window._imgPending[p];
   };
 })();
+
+(() => {
+  const thumbs = document.getElementById('manVarThumbs');
+  if (thumbs && !document.getElementById('varModeBar')) {
+    thumbs.insertAdjacentHTML('afterend', `
+      <div id="varModeBar" style="display:flex;gap:6px;margin-bottom:8px;">
+        <button type="button" data-m="body" onclick="setPhotoMode('body')" style="flex:1;padding:7px 4px;font-size:12px;margin:0;">Без одежды</button>
+        <button type="button" data-m="nude" onclick="setPhotoMode('nude')" style="flex:1;padding:7px 4px;font-size:12px;margin:0;">Нагота</button>
+        <button type="button" data-m="full" onclick="setPhotoMode('full')" style="flex:1;padding:7px 4px;font-size:12px;margin:0;">В одежде</button>
+      </div>`);
+  }
+
+  window._prefVarMode = window._prefVarMode || 'body';
+
+  window.syncModeBar = () => {
+    const sel = document.getElementById('manVar');
+    const curMode = (sel?.value || '').split('|')[1] || window._prefVarMode;
+    document.querySelectorAll('#varModeBar button').forEach(b => {
+      b.style.outline = b.dataset.m === curMode ? '2px solid #ef6c00' : 'none';
+    });
+  };
+
+  window.setPhotoMode = (mode) => {
+    window._prefVarMode = mode;
+    const sel = document.getElementById('manVar');
+    if (!sel) return;
+    const curIdx = (sel.value || '').split('|')[0];
+    let opt = Array.from(sel.options).find(o => o.value === `${curIdx}|${mode}`);
+    if (!opt) opt = Array.from(sel.options).find(o => o.value.endsWith('|' + mode));
+    if (opt) {
+      sel.value = opt.value;
+      window.buildManualPrompt();
+      if (window.highlightManThumb) window.highlightManThumb();
+      window.syncModeBar();
+    } else {
+      setStatus('Для этого снимка выбранный вариант не сохранён', true);
+    }
+  };
+
+  window.pickThumbVar = (idx) => {
+    const sel = document.getElementById('manVar');
+    if (!sel) return;
+    const opt = Array.from(sel.options).find(o => o.value === `${idx}|${window._prefVarMode}`)
+             || Array.from(sel.options).find(o => o.value.startsWith(idx + '|'));
+    if (opt) {
+      sel.value = opt.value;
+      window.buildManualPrompt();
+      if (window.highlightManThumb) window.highlightManThumb();
+      window.syncModeBar();
+    }
+  };
+
+  document.getElementById('manVar')?.addEventListener('change', window.syncModeBar);
+
+  window.editCharPhoto = (cid, idx) => {
+    const c = window.db.characters.find(x => x.id == cid);
+    const p = c?.photos?.[idx];
+    if (!p) return;
+    let ed = document.getElementById('inlinePhotoEditor');
+    if (!ed) {
+      ed = document.createElement('div'); ed.id = 'inlinePhotoEditor'; ed.className = 'card';
+      ed.style.borderColor = '#ff9800';
+      document.getElementById('charList').before(ed);
+    }
+    ed.innerHTML = `<b>Правка: ${c.name} (${p.age} л.)</b>
+      <span class="lbl">Возраст:</span><input id="edPAge" type="number" value="${p.age || 25}">
+      <span class="lbl">1. Без одежды (фигура, лицо, родинки):</span><textarea id="edPBody" rows="3">${p.body_prompt || ''}</textarea>
+      <span class="lbl">2. Художественная нагота:</span><textarea id="edPNude" rows="3">${p.nude_prompt || ''}</textarea>
+      <span class="lbl">3. В родной одежде с фото:</span><textarea id="edPFull" rows="3">${p.full_prompt || ''}</textarea>
+      <button class="green" id="edPSave">Сохранить правку</button>
+      <button type="button" onclick="this.parentElement.remove()" style="background:#555;">Отмена</button>`;
+    ed.scrollIntoView({ behavior: 'smooth' });
+    document.getElementById('edPSave').onclick = async () => {
+      p.age = Number(document.getElementById('edPAge').value) || p.age;
+      p.body_prompt = document.getElementById('edPBody').value.trim();
+      p.nude_prompt = document.getElementById('edPNude').value.trim();
+      p.full_prompt = document.getElementById('edPFull').value.trim();
+      p.desc = p.body_prompt || p.nude_prompt || p.full_prompt;
+      ed.remove();
+      await window.saveDB();
+    };
+  };
+
+  window.syncModeBar();
+})();
