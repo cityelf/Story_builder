@@ -2861,3 +2861,40 @@ window.refinePromptWithAI = async () => {
 
   window.applyPhotoSort();
 })();
+
+(() => {
+  window._imgCache = window._imgCache || {};
+  window._imgPending = window._imgPending || {};
+
+  window.getPrivImg = async (p) => {
+    if (!p) return '';
+    if (window._imgCache[p]) return window._imgCache[p];
+    if (window._imgPending[p]) return await window._imgPending[p];
+
+    window._imgPending[p] = (async () => {
+      try {
+        if ('caches' in window) {
+          const cache = await caches.open('story-img-v1');
+          const hit = await cache.match(p);
+          if (hit) {
+            const txt = await hit.text();
+            window._imgCache[p] = txt;
+            return txt;
+          }
+        }
+        const meta = await window.fetchMeta(p);
+        const dataUrl = 'data:image/jpeg;base64,' + meta.content.replace(/\n/g, '');
+        window._imgCache[p] = dataUrl;
+        if ('caches' in window) {
+          const cache = await caches.open('story-img-v1');
+          await cache.put(p, new Response(dataUrl));
+        }
+        return dataUrl;
+      } finally {
+        delete window._imgPending[p];
+      }
+    })();
+
+    return await window._imgPending[p];
+  };
+})();
