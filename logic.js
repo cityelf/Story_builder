@@ -2568,3 +2568,79 @@ window.refinePromptWithAI = async () => {
 
   setTimeout(() => { if (cleanDupes()) window.saveDB(); else window.renderAll(); }, 1500);
 })();
+
+(() => {
+  window.recoverLostItems = async () => {
+    setStatus('Восстанавливаю все варианты героев, одежду и локации из GitHub...', false);
+    try {
+      const repoUrl = window.DATA_BASE.replace('/contents/', '/commits?path=database.json&per_page=25');
+      const commits = await (await fetch(repoUrl, { headers: getHeaders() })).json();
+      if (!Array.isArray(commits)) throw new Error('Не удалось прочитать историю GitHub');
+
+      const charMap = new Map();
+      const addChar = (c) => {
+        if (!c?.name) return;
+        const key = c.name.trim().toLowerCase();
+        if (!charMap.has(key)) {
+          charMap.set(key, { ...c, photos: [] });
+        }
+        const target = charMap.get(key);
+        if (!target.abs_prompt && c.abs_prompt) target.abs_prompt = c.abs_prompt;
+        if (!target.base && c.base) target.base = c.base;
+        if (!target.book_prompt && c.book_prompt) target.book_prompt = c.book_prompt;
+
+        const seenFiles = new Set(target.photos.map(p => p.file + '|' + p.age));
+        (c.photos || []).forEach(p => {
+          const fk = (p.file || '') + '|' + (p.age || '');
+          if (p.file && !seenFiles.has(fk)) {
+            seenFiles.add(fk);
+            target.photos.push(p);
+          }
+        });
+      };
+
+      (window.db.characters || []).forEach(addChar);
+
+      const outMap = new Map((window.db.outfits || []).map(o => [o.title.trim().toLowerCase(), o]));
+      const locMap = new Map((window.db.locations || []).map(l => [l.title.trim().toLowerCase(), l]));
+      const grpMap = new Map((window.db.groups || []).map(g => [g.file || g.title, g]));
+
+      for (const cm of commits) {
+        const meta = await (await fetch(window.DATA_BASE + 'database.json?ref=' + cm.sha, { headers: getHeaders() })).json();
+        if (!meta?.content) continue;
+        const old = JSON.parse(decodeURIComponent(escape(atob(meta.content.replace(/\n/g, '')))));
+        (old.characters || []).forEach(addChar);
+        (old.outfits || []).forEach(o => {
+          const k = (o.title || '').trim().toLowerCase();
+          if (k && !outMap.has(k)) outMap.set(k, o);
+        });
+        (old.locations || []).forEach(l => {
+          const k = (l.title || '').trim().toLowerCase();
+          if (k && !locMap.has(k)) locMap.set(k, l);
+        });
+        (old.groups || []).forEach(g => {
+          const k = g.file || g.title;
+          if (k && !grpMap.has(k)) grpMap.set(k, g);
+        });
+      }
+
+      window.db.characters = Array.from(charMap.values());
+      window.db.characters.forEach(c => c.photos.sort((a, b) => (a.age || 0) - (b.age || 0)));
+      window.db.outfits = Array.from(outMap.values());
+      window.db.locations = Array.from(locMap.values());
+      window.db.groups = Array.from(grpMap.values());
+
+      await window.saveDB();
+      const totalPhotos = window.db.characters.reduce((s, c) => s + c.photos.length, 0);
+      setStatus(`Готово! Вариантов фото: ${totalPhotos}, одежды: ${window.db.outfits.length}, локаций: ${window.db.locations.length}`, false);
+    } catch (e) {
+      setStatus('Ошибка восстановления: ' + e.message, true);
+    }
+  };
+
+  const rb = document.getElementById('btnRecover');
+  if (rb) {
+    rb.textContent = '♻️ Восстановить ВСЕ фото-варианты, одежду и локации';
+    rb.onclick = window.recoverLostItems;
+  }
+})();
