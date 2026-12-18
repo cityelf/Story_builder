@@ -2192,3 +2192,51 @@ window.exportProjectStructure = async () => {
   rawBox.style.cssText = 'margin:0;min-height:140px;';
   codeCard.appendChild(rawBox);
 })();
+
+window.aiSelfUpdate = async () => {
+  const path = document.getElementById('updTarget').value;
+  const task = document.getElementById('updPrompt').value.trim();
+  if (!task) return alert('Введите задачу');
+  try {
+    setStatus('ИИ пишет безопасный патч...', false);
+    const target = path === 'app.js' ? 'logic.js' : path;
+    const res = await fetch(CODE_BASE + target + '?t=' + Date.now(), { headers: getHeaders() });
+    const old = res.ok ? decodeURIComponent(escape(atob((await res.json()).content.replace(/\n/g, '')))) : '';
+
+    if (target === 'logic.js') {
+      const domIds = Array.from(document.querySelectorAll('[id]')).map(el => el.id).join(', ');
+      const prompt = [
+        'Write a standalone JavaScript patch to append at the end of logic.js.',
+        'RULES:',
+        '1. Return ONLY raw valid JavaScript without markdown fences or explanations.',
+        '2. Do NOT rewrite the whole file. Only add new functions or safely override existing window.* methods.',
+        '3. Check element existence before manipulating DOM.',
+        'Active DOM IDs: ' + domIds,
+        'Task: ' + task,
+        'Tail of current logic.js for context:\n' + old.slice(-6000)
+      ].join('\n');
+
+      const reply = await window.callAI([{ role: 'user', content: prompt }], true);
+      const patch = reply.replace(/^```[a-z]*\n?|```$/gi, '').trim();
+      if (!patch) throw new Error('ИИ вернул пустой ответ');
+
+      new Function(patch);
+      new Function(old + '\n\n' + patch);
+
+      const rawBox = document.getElementById('updRawCode');
+      if (rawBox) rawBox.value = patch;
+
+      await updateRepoFile('logic.js', old + '\n\n' + patch);
+    } else {
+      if (!confirm('Перезаписать ' + target + ' через ИИ?')) return;
+      const reply = await window.callAI([
+        { role: 'user', content: 'Task: ' + task + '\nReturn ONLY valid complete HTML/code without markdown fences.\n\nCurrent code:\n' + old }
+      ], true);
+      const clean = reply.replace(/^```[a-z]*\n?|```$/gi, '').trim();
+      if (!clean) throw new Error('ИИ вернул пустой ответ');
+      await updateRepoFile(target, clean);
+    }
+  } catch (e) {
+    setStatus('Заблокировано (ошибка/синтаксис): ' + e.message, true);
+  }
+};
