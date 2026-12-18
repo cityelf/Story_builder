@@ -3742,3 +3742,54 @@ Reply STRICTLY in valid JSON without markdown:
     });
   }
 })();
+
+(() => {
+  const ART_STYLE = [
+    'ARTISTIC CINEMA & FINE-ART PORTRAITURE DIRECTIVE (1300-1800 characters per description):',
+    'Write lush, evocative, sensory-rich cinematographic prose instead of a dry checklist.',
+    '1. Skin & Texture: Describe micro-texture of skin (subtle pores, natural warmth, freckles, tiny moles, soft tonal gradients, interplay of light and shadow across collarbones, shoulders, ribs, and curves).',
+    '2. Gaze & Expression: Capture depth of the eyes, iris flecks, catchlights, brow arch, eyelash density, lip contour, and subtle emotional poise.',
+    '3. Hair & Plasticity: Detail individual strands, volume, texture, movement of hair, graceful posture, and sculptural body lines.',
+    '4. Strict Age & Continuity: State the exact adult age once naturally in the opening phrase (NEVER duplicate age labels). Keep character stature/pregnancy facts accurate without mentioning nearby people or temporary handheld props.'
+  ].join('\n');
+
+  const SCENE_STYLE = [
+    'CINEMATIC SCENE & ATMOSPHERE DIRECTIVE (1600-3500 characters):',
+    'Write rich, atmospheric, novelistic visual staging without cutting any plot beats or dialogue.',
+    'Deeply describe ambient lighting, air and textures, micro-expressions, subtle body language, breathing, gaze shifts, spatial movement, and tactile sensory details.'
+  ].join('\n');
+
+  const prevCall = window.callAI;
+  window.callAI = async (msgs, textOnly = false) => {
+    const c = msgs?.[0]?.content;
+    if (Array.isArray(c) && c[0]?.text) {
+      const t = c[0].text;
+      if (t.includes('Analyze ALL people') || t.includes('Artistic cinema character')) {
+        c[0].text = t.replace(/\(800-1200 chars\)|\(900-1200 chars\)|\(1000-1300 chars\)|\(1000-1400 chars\)|\(1100-1500 chars\)/g, '(1400-1800 chars)') + '\n\n' + ART_STYLE;
+      }
+    } else if (typeof c === 'string') {
+      if (c.includes('film director and screenwriter') || c.includes('continuous, uninterrupted sequence') || c.includes('Synthesize the character appearances')) {
+        msgs[0].content = c + '\n\n' + SCENE_STYLE;
+      }
+    }
+    return await prevCall(msgs, textOnly);
+  };
+
+  const prevConf = window.confirmPhotoSave;
+  window.confirmPhotoSave = async () => {
+    const people = window.curReview?.info?.people || [];
+    people.forEach((p, i) => {
+      const age = Math.max(18, Number(document.getElementById(`pAge_${i}`)?.value) || Number(p.age) || 23);
+      p.age = age;
+      ['body_prompt', 'nude_prompt', 'full_prompt'].forEach(k => {
+        if (p[k]) {
+          p[k] = p[k].replace(/^Age \d+ years old adult\.\s*/i, '');
+          if (!new RegExp(`\\b${age}[-\\s]?year`, 'i').test(p[k].slice(0, 120))) {
+            p[k] = `A ${age}-year-old adult, ` + p[k][0].toLowerCase() + p[k].slice(1);
+          }
+        }
+      });
+    });
+    await prevConf();
+  };
+})();
