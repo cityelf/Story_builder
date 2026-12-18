@@ -4284,3 +4284,27 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
 
   window.extractJson = window.safeJsonParse;
 })();
+
+(() => {
+  const origParse = JSON.parse;
+  JSON.parse = function(text, reviver) {
+    try {
+      return origParse.call(this, text, reviver);
+    } catch (e) {
+      if (typeof text === 'string') {
+        const clean = text.replace(/<think>[\s\S]*?<\/think>/gi, '');
+        const end = clean.lastIndexOf('}');
+        if (end !== -1) {
+          let pos = clean.lastIndexOf('{', end);
+          while (pos !== -1) {
+            try {
+              return origParse.call(this, clean.slice(pos, end + 1), reviver);
+            } catch (_) {}
+            pos = clean.lastIndexOf('{', pos - 1);
+          }
+        }
+      }
+      throw e;
+    }
+  };
+})();
