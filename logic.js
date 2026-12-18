@@ -3288,3 +3288,68 @@ Reply STRICTLY in valid JSON without markdown:
     }
   };
 })();
+
+(() => {
+  window.aiAnalyzeFragment = async () => {
+    const ta = document.getElementById('fullStory');
+    const sel = ta.value.substring(ta.selectionStart, ta.selectionEnd).trim();
+    if (!sel) return alert('Выделите фрагмент текста!');
+    setStatus('ИИ подробно раскадровывает сцену без сокращений...', false);
+    try {
+      const chars = (window.db.characters || []).map(c => ({
+        name: c.name,
+        photos: (c.photos || []).map(p => ({ age: p.age, file: p.file }))
+      }));
+      const prompt = [
+        'You are a film director and screenwriter adapting a novel into a detailed visual script for AI video generation.',
+        'STRICT RULES:',
+        '1. DO NOT summarize, shorten, or skip anything! Preserve 100% of the chronological beats, micro-actions, body language, emotions, environment details, and exact dialogue from the text below.',
+        '2. Expand every action and line of dialogue into vivid, concrete visual staging (who moves where, gestures, expressions, camera framing, lighting, sounds).',
+        '3. Write the detailed visual adaptation in rich English (at least as detailed as the source text, 1500-4000 characters).',
+        '4. Match characters to the DB if present, without inventing fake hair/eye colors not in the text.',
+        'Characters DB: ' + JSON.stringify(chars),
+        'Reply STRICTLY in valid JSON without markdown fences:',
+        '{"title":"точное название сцены на русском","prompt":"Full, unedited, beat-by-beat detailed English visual adaptation preserving every action and dialogue","refs":[{"charName":"name","age":number,"file":"exact file from DB or empty"}]}',
+        '\nSOURCE BOOK FRAGMENT:\n' + sel
+      ].join('\n');
+
+      const raw = await window.callAI([{ role: 'user', content: prompt }], true);
+      const m = raw.match(/\{[\s\S]*\}/);
+      const p = JSON.parse(m ? m[0] : raw);
+      window.db.timeline.push({
+        id: Date.now(),
+        title: p.title || 'Сцена',
+        prompt: p.prompt,
+        raw_text: sel,
+        refs: p.refs || []
+      });
+      await window.saveDB();
+      document.getElementById('selScene').value = window.db.timeline.length - 1;
+      await window.buildPrompt();
+      showTab('gen', document.querySelectorAll('.tab')[0]);
+      setStatus('Сцена полностью перенесена в сборку без урезания!', false);
+    } catch (e) { setStatus('Ошибка разбора сцены: ' + e.message, true); }
+  };
+
+  window.refinePromptWithAI = async () => {
+    const out = document.getElementById('outPrompt');
+    const raw = (window.lastEnPrompt || out.value || '').trim();
+    if (!raw) return alert('Сначала выберите сцену или героев');
+    const lang = document.getElementById('outLang')?.value === 'ru' ? 'Russian' : 'English';
+    setStatus('ИИ объединяет внешность и полную сцену без сокращений...', false);
+    try {
+      const prompt = [
+        `Synthesize the character appearances, location, and full [SCENE: ...] script below into ONE complete, detailed, unedited cinematic prompt in ${lang}.`,
+        'CRITICAL PRESERVATION RULES:',
+        '1. NEVER summarize, cut, or shorten the [SCENE: ...] events! Keep EVERY single micro-action, chronological beat, emotion, and line of dialogue intact.',
+        '2. Seamlessly weave the exact physical appearance and outfit from [CHARACTER: ...] tags into the characters acting in the scene, overriding any conflicting hair/clothes from the raw scene.',
+        '3. Strip leftover reference photo artifacts (smartphones, selfies, bouquets) if they are not part of the scene.',
+        '4. Remove technical bracket tags ([CHARACTER: ...], [LOCATION: ...], [SCENE: ...], CAMERA:, LIGHTING:) and return ONLY the final full prompt text.',
+        '\nRAW DRAFT:\n' + raw
+      ].join('\n');
+      const clean = await window.callAI([{ role: 'user', content: prompt }], true);
+      out.value = clean.trim();
+      setStatus('Полный промт сцены готов!', false);
+    } catch (e) { setStatus('Ошибка сборки: ' + e.message, true); }
+  };
+})();
