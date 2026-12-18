@@ -4484,3 +4484,47 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  // 1. Делаем понятным верхний селектор героя при загрузке фото
+  const fixUploadSel = () => {
+    const uSel = document.getElementById('uploadCharSel');
+    if (uSel && uSel.options[0]) {
+      uSel.options[0].textContent = '-- Автоопределение / Групповое фото --';
+    }
+  };
+  fixUploadSel();
+  const prevRender = window.renderAll;
+  window.renderAll = () => {
+    if (prevRender) prevRender();
+    fixUploadSel();
+  };
+
+  // 2. Если герой выбран заранее в списке загрузки — принудительно ставим его в карточке проверки
+  const origProc = window.processNextPhoto;
+  window.processNextPhoto = async (...args) => {
+    const forcedCid = document.getElementById('uploadCharSel')?.value;
+    if (origProc) await origProc(...args);
+    if (!window.curReview?.info?.people) return;
+
+    const people = window.curReview.info.people;
+    for (let i = 0; i < people.length; i++) {
+      const actSel = document.getElementById(`pAct_${i}`);
+      const exSel = document.getElementById(`pExist_${i}`);
+      const newInp = document.getElementById(`pNew_${i}`);
+      if (!actSel || !exSel) continue;
+
+      if (forcedCid && people.length === 1) {
+        exSel.value = forcedCid;
+        if (!Array.from(actSel.options).some(o => o.value === 'exist')) {
+          actSel.insertAdjacentHTML('afterbegin', '<option value="exist">Выбранный герой из базы</option>');
+        }
+        actSel.value = 'exist';
+        exSel.style.display = 'block';
+        if (newInp) newInp.style.display = 'none';
+      } else if (actSel.value === 'exist') {
+        exSel.style.display = 'block';
+      }
+    }
+  };
+})();
