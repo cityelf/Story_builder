@@ -4308,3 +4308,179 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  // 1. Глобальный контроллер остановки и блокировки двойных нажатий
+  window._aiBusy = false;
+  window._aiAbort = null;
+
+  const ensureStopBar = () => {
+    let bar = document.getElementById('globalStopBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'globalStopBar';
+      bar.style.cssText = 'display:none;margin:0 0 10px 0;';
+      bar.innerHTML = `<button type="button" id="btnGlobalStop" class="btn-danger" style="margin:0;padding:10px;font-size:14px;">⛔ ОСТАНОВИТЬ ПРОЦЕСС (прервать запросы)</button>`;
+      const st = document.getElementById('status');
+      if (st) st.after(bar);
+      document.getElementById('btnGlobalStop').onclick = () => {
+        window._stopRequested = true;
+        if (window._aiAbort) {
+          try { window._aiAbort.abort(); } catch (e) {}
+        }
+        window.uploadQueue = [];
+        window.setBusyState(false);
+        setStatus('⛔ Процесс принудительно остановлен!', true);
+      };
+    }
+    return bar;
+  };
+
+  window.setBusyState = (busy) => {
+    window._aiBusy = busy;
+    if (busy) window._stopRequested = false;
+    const bar = ensureStopBar();
+    if (bar) bar.style.display = busy ? 'block' : 'none';
+
+    const selectors = [
+      'button[onclick*="scanBookCharacters"]',
+      'button[onclick*="batchUploadPhotos"]',
+      'button[onclick*="uploadLocations"]',
+      'button[onclick*="aiAnalyzeFragment"]',
+      'button[onclick*="buildContinuousPart"]',
+      'button[onclick*="aiSelfUpdate"]',
+      '#btnGenPhotoAI',
+      '#btnGenVideoAI',
+      '#edPRegen',
+      '#btnScanMoles'
+    ];
+    document.querySelectorAll(selectors.join(',')).forEach(btn => {
+      btn.disabled = busy;
+    });
+  };
+
+  // Перехватываем fetch к VseGPT для мгновенного обрыва по кнопке СТОП
+  const origFetch = window.fetch;
+  window.fetch = function(url, opts = {}) {
+    if (typeof url === 'string' && url.includes('vsegpt.ru') && opts.method === 'POST') {
+      if (window._stopRequested) return Promise.reject(new Error('Остановлено пользователем'));
+      window._aiAbort = new AbortController();
+      opts = { ...opts, signal: window._aiAbort.signal };
+    }
+    return origFetch.call(this, url, opts);
+  };
+
+  // Защищаем все тяжелые функции от двойного нажатия
+  const wrapTask = (fnName) => {
+    const orig = window[fnName];
+    if (!orig || orig._wrappedBusy) return;
+    const wrapped = async function(...args) {
+      if (window._aiBusy) return;
+      window.setBusyState(true);
+      try {
+        return await orig.apply(this, args);
+      } finally {
+        if (fnName !== 'batchUploadPhotos' || !window.uploadQueue?.length) {
+          window.setBusyState(false);
+        }
+      }
+    };
+    wrapped._wrappedBusy = true;
+    window[fnName] = wrapped;
+  };
+
+  ['scanBookCharacters', 'batchUploadPhotos', 'uploadLocations', 'aiAnalyzeFragment', 'buildContinuousPart', 'aiSelfUpdate', 'buildFinalMediaPrompt'].forEach(wrapTask);
+
+  const origProcNext = window.processNextPhoto;
+  if (origProcNext) {
+    window.processNextPhoto = async function(...args) {
+      if (window._stopRequested) { window.uploadQueue = []; window.setBusyState(false); return; }
+      window.setBusyState(Boolean(window.uploadQueue?.length));
+      try {
+        return await origProcNext.apply(this, args);
+      } finally {
+        window.setBusyState(false);
+      }
+    };
+  }
+
+  // 2. Оптимизация разбора фото: не гоняем всю базу персонажей из книги
+  const prevCall = window.callAI;
+  window.callAI = async (msgs, textOnly = false) => {
+    if (window._stopRequested) throw new Error('Остановлено пользователем');
+    const c = msgs?.[0]?.content;
+    if (Array.isArray(c) && c[0]?.text?.includes('Analyze ALL people')) {
+      const hintCid = document.getElementById('uploadCharSel')?.value;
+      let slimKnown = [];
+      if (hintCid) {
+        const target = (window.db.characters || []).find(x => x.id == hintCid);
+        if (target) {
+          slimKnown = [{ id: target.id, name: target.name, traits: (target.abs_prompt || target.base || '').slice(0, 140) }];
+        }
+      } else {
+        slimKnown = (window.db.characters || [])
+          .filter(x => (x.photos || []).length > 0)
+          .map(x => ({ id: x.id, name: x.name, traits: (x.abs_prompt || x.base || '').slice(0, 110) }));
+      }
+      c[0].text = c[0].text.replace(/Known characters( DB)?:\s*\[[\s\S]*?\]\./, `Known characters: ${JSON.stringify(slimKnown)}.`);
+    }
+    return await prevCall(msgs, textOnly);
+  };
+
+  // 3. Пошаговое сохранение при сканировании книги + проверка кнопки СТОП
+  window.scanBookCharacters = async () => {
+    if (window._aiBusy) return;
+    if (!window.db.books?.length) return alert('Сначала загрузите книгу во вкладке Сюжет');
+    const rawNames = document.getElementById('bookCharsInp').value.split(',').map(s => s.trim()).filter(Boolean);
+    if (!rawNames.length) return alert('Введите хотя бы одно имя героя');
+
+    window.setBusyState(true);
+    try {
+      let acc = {};
+      rawNames.forEach(n => {
+        const ex = (window.db.characters || []).find(c => c.name.toLowerCase() === n.toLowerCase());
+        acc[n] = ex?.book_prompt || '';
+      });
+
+      for (let i = 0; i < window.db.books.length; i++) {
+        if (window._stopRequested) break;
+        const b = window.db.books[i];
+        const m = await window.fetchMeta(b.file);
+        const fullText = decodeURIComponent(escape(atob(m.content.replace(/\n/g, ''))));
+        const step = 45000, totalSub = Math.ceil(fullText.length / step);
+
+        for (let s = 0; s < totalSub; s++) {
+          if (window._stopRequested) break;
+          const chunk = fullText.slice(s * step, (s + 1) * step);
+          setStatus(`Часть ${i + 1}/${window.db.books.length} (блок ${s + 1}/${totalSub})...`, false);
+          const prompt = `Extract ONLY canonical physical appearance details explicitly written in this text for: ${JSON.stringify(rawNames)}.
+Existing profiles: ${JSON.stringify(acc)}.
+Rules: Strict literal accuracy from text ONLY (face, eyes, hair, height, build, scars/moles, age traits, signature clothes). Merge new findings with existing notes into detailed English portraiture prompts (1000-1400 chars per character).
+Output ONLY a raw JSON object starting with { and ending with }. No intro text, no markdown:\n\n${chunk}`;
+
+          const resTxt = await window.callAI([{ role: 'user', content: prompt }], true);
+          const parsed = JSON.parse(resTxt);
+          rawNames.forEach(n => { if (parsed[n]) acc[n] = parsed[n]; });
+        }
+
+        // Сохраняем прогресс после каждой части книги
+        rawNames.forEach((n, idx) => {
+          if (!acc[n]) return;
+          let ch = window.db.characters.find(c => c.name.toLowerCase() === n.toLowerCase());
+          if (!ch) window.db.characters.push({ id: Date.now() + idx, name: n, base: '', abs_prompt: '', book_prompt: acc[n], photos: [] });
+          else ch.book_prompt = acc[n];
+        });
+        await window.saveDB();
+      }
+
+      if (!window._stopRequested) {
+        document.getElementById('bookCharsInp').value = '';
+        setStatus('Каноничные образы по книге сохранены!', false);
+      }
+    } catch (e) {
+      if (!window._stopRequested) setStatus('Сбой сканирования: ' + e.message, true);
+    } finally {
+      window.setBusyState(false);
+    }
+  };
+})();
