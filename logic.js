@@ -2807,3 +2807,57 @@ window.refinePromptWithAI = async () => {
   };
   window.renderAll();
 })();
+
+(() => {
+  const box = document.getElementById('manVarThumbs');
+  if (box && !document.getElementById('photoSortMode')) {
+    box.insertAdjacentHTML('beforebegin', `<select id="photoSortMode" onchange="applyPhotoSort()" style="margin-bottom:4px;font-size:13px;">
+      <option value="age_asc">Сортировка: По возрасту (младшие → старшие)</option>
+      <option value="age_desc">Сортировка: По возрасту (старшие → младшие)</option>
+      <option value="time_desc">Сортировка: Сначала новые фото</option>
+      <option value="time_asc">Сортировка: Сначала старые фото</option>
+    </select>`);
+  }
+
+  const fileOrder = (f) => {
+    const m = String(f || '').match(/_(\d{4,})(?:_\d+)?\./);
+    return m ? Number(m[1]) : 0;
+  };
+
+  window.sortAllLists = () => {
+    if (!window.db) return;
+    const mode = document.getElementById('photoSortMode')?.value || 'age_asc';
+    (window.db.characters || []).forEach(c => {
+      (c.photos || []).sort((a, b) => {
+        const ageA = Number(a.age) || 0, ageB = Number(b.age) || 0;
+        const tA = fileOrder(a.file), tB = fileOrder(b.file);
+        if (mode === 'age_desc') return (ageB - ageA) || (tA - tB);
+        if (mode === 'time_desc') return (tB - tA) || (ageA - ageB);
+        if (mode === 'time_asc') return (tA - tB) || (ageA - ageB);
+        return (ageA - ageB) || (tA - tB);
+      });
+    });
+    window.db.outfits?.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'ru'));
+    window.db.locations?.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'ru'));
+  };
+
+  window.applyPhotoSort = () => {
+    window.sortAllLists();
+    if (window.renderAll) window.renderAll();
+    if (window.updateManVariants) window.updateManVariants();
+  };
+
+  const prevRender = window.renderAll;
+  window.renderAll = () => {
+    window.sortAllLists();
+    if (prevRender) prevRender();
+  };
+
+  const prevUpd = window.updateManVariants;
+  window.updateManVariants = () => {
+    window.sortAllLists();
+    if (prevUpd) prevUpd();
+  };
+
+  window.applyPhotoSort();
+})();
