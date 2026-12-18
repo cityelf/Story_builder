@@ -2983,3 +2983,91 @@ window.refinePromptWithAI = async () => {
 
   window.syncModeBar();
 })();
+
+(() => {
+  const prevCall = window.callAI;
+  window.callAI = async (msgs, textOnly = false) => {
+    const c = msgs?.[0]?.content;
+    if (Array.isArray(c) && c[0]?.text?.includes('Analyze ALL people')) {
+      c[0].text += [
+        '\nCRITICAL AGE & PHYSIQUE OVERRIDE:',
+        '- Always use the exact adult age provided by the user (e.g. "23-year-old adult woman") and never guess an inaccurate age.',
+        '- Carefully inspect the torso and posture. If pregnant (or stated in user facts), put the pregnancy and exact month in the FIRST sentence of body_prompt and full_prompt (e.g. "A 23-year-old petite adult woman in her 8th month of pregnancy with a prominent, rounded pregnant belly..."). Never replace a pregnant silhouette with a flat or slender waist.'
+      ].join('\n');
+    }
+    return await prevCall(msgs, textOnly);
+  };
+
+  const prevConf = window.confirmPhotoSave;
+  window.confirmPhotoSave = async () => {
+    const people = window.curReview?.info?.people || [];
+    people.forEach((p, i) => {
+      const age = Math.max(18, Number(document.getElementById(`pAge_${i}`)?.value) || Number(p.age) || 23);
+      p.age = age;
+      ['body_prompt', 'nude_prompt', 'full_prompt'].forEach(k => {
+        if (p[k] && !p[k].includes(String(age))) {
+          p[k] = `Age ${age} years old adult. ` + p[k];
+        }
+      });
+    });
+    await prevConf();
+  };
+
+  window.editCharPhoto = (cid, idx) => {
+    const c = window.db.characters.find(x => x.id == cid);
+    const p = c?.photos?.[idx];
+    if (!p) return;
+    let ed = document.getElementById('inlinePhotoEditor');
+    if (!ed) {
+      ed = document.createElement('div'); ed.id = 'inlinePhotoEditor'; ed.className = 'card';
+      ed.style.borderColor = '#ff9800';
+      document.getElementById('charList').before(ed);
+    }
+    ed.innerHTML = `<b>Правка: ${c.name} (${p.age} л.)</b>
+      <span class="lbl">Возраст:</span><input id="edPAge" type="number" min="18" value="${Math.max(18, Number(p.age) || 23)}">
+      <input id="edPFacts" placeholder="Обязательные факты для ИИ (напр.: беременна 8 мес, рост по плечо)">
+      <button type="button" id="edPRegen" style="margin-bottom:10px;">✨ Переписать через ИИ (по этому фото + фактам)</button>
+      <span class="lbl">1. Базовый силуэт и черты (без привязки к одежде):</span><textarea id="edPBody" rows="3">${p.body_prompt || ''}</textarea>
+      <span class="lbl">2. Дополнительный вариант образа:</span><textarea id="edPNude" rows="3">${p.nude_prompt || ''}</textarea>
+      <span class="lbl">3. В родной одежде с фото:</span><textarea id="edPFull" rows="3">${p.full_prompt || ''}</textarea>
+      <button class="green" id="edPSave">Сохранить правку</button>
+      <button type="button" onclick="this.parentElement.remove()" style="background:#555;">Отмена</button>`;
+    ed.scrollIntoView({ behavior: 'smooth' });
+
+    document.getElementById('edPRegen').onclick = async () => {
+      const age = Math.max(18, Number(document.getElementById('edPAge').value) || Number(p.age) || 23);
+      const facts = document.getElementById('edPFacts').value.trim();
+      setStatus('ИИ переписывает описание по фото...', false);
+      try {
+        const imgUrl = await window.getPrivImg(p.file);
+        const prompt = `Describe ONLY the adult character "${c.name}" on this reference image for cinema production.
+MANDATORY VERIFIED FACTS (MUST BE IN THE FIRST SENTENCE): Exact age is ${age} years old. ${facts ? 'User facts: ' + facts + '.' : ''}
+RULES:
+1. Explicitly state "${age}-year-old adult" in the opening sentence.
+2. If pregnancy is visible or mentioned in facts, explicitly describe the pregnant belly and exact month in ALL fields.
+3. Never mention other people in the photo.
+Reply STRICTLY in valid JSON without markdown:
+{
+  "body_prompt": "Detailed English description (900-1200 chars) of face, hair, height proportion, pregnancy/body silhouette, and visible skin marks, without specifying garments.",
+  "full_prompt": "Detailed English description (1000-1300 chars) combining exact face, ${age}-year-old age, pregnancy/body silhouette PLUS the exact outfit worn on the photo."
+}`;
+        const raw = await window.callAI([{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: imgUrl } }] }]);
+        const m = raw.match(/\{[\s\S]*\}/);
+        const info = JSON.parse(m ? m[0] : raw);
+        if (info.body_prompt) document.getElementById('edPBody').value = info.body_prompt;
+        if (info.full_prompt) document.getElementById('edPFull').value = info.full_prompt;
+        setStatus('Готово! Проверьте текст и нажмите «Сохранить правку»', false);
+      } catch (e) { setStatus('Ошибка ИИ: ' + e.message, true); }
+    };
+
+    document.getElementById('edPSave').onclick = async () => {
+      p.age = Math.max(18, Number(document.getElementById('edPAge').value) || Number(p.age) || 23);
+      p.body_prompt = document.getElementById('edPBody').value.trim();
+      p.nude_prompt = document.getElementById('edPNude').value.trim();
+      p.full_prompt = document.getElementById('edPFull').value.trim();
+      p.desc = p.body_prompt || p.nude_prompt || p.full_prompt;
+      ed.remove();
+      await window.saveDB();
+    };
+  };
+})();
