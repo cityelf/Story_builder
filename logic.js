@@ -2143,3 +2143,52 @@ window.exportProjectStructure = async () => {
     firstField.before(bar);
   }
 })();
+
+(() => {
+  const targetSel = document.getElementById('updTarget');
+  const promptBox = document.getElementById('updPrompt');
+  const rawBox = document.getElementById('updRawCode');
+  const aiBtn = document.querySelector('button[onclick*="aiSelfUpdate"]');
+  const pasteBtn = document.getElementById('btnPasteTop');
+  const appendBtn = document.getElementById('btnAppend');
+  if (!targetSel || !promptBox || !rawBox) return;
+
+  const aiCard = targetSel.closest('.card') || promptBox.parentElement;
+  if (aiCard && !document.getElementById('lblMode1')) {
+    const lbl1 = document.createElement('div');
+    lbl1.id = 'lblMode1';
+    lbl1.style.cssText = 'font-weight:bold;color:#ffb74d;margin-bottom:8px;font-size:15px;';
+    lbl1.textContent = '1. Обновление через ИИ (задача текстом):';
+    aiCard.prepend(lbl1);
+  }
+
+  promptBox.placeholder = 'Напишите текстом, что должен сделать ИИ...';
+  if (aiBtn) {
+    aiBtn.style.cssText = 'margin:10px 0 0 0;';
+    promptBox.after(aiBtn);
+  }
+
+  let codeCard = document.getElementById('manualCodeCard');
+  if (!codeCard) {
+    codeCard = document.createElement('div');
+    codeCard.id = 'manualCodeCard';
+    codeCard.className = 'card';
+    codeCard.style.cssText = 'margin-top:20px;border:1px solid #2e7d32;';
+    aiCard.after(codeCard);
+  }
+
+  codeCard.innerHTML = '<div style="font-weight:bold;color:#81c784;margin-bottom:10px;font-size:15px;">2. Ручная вклейка куска кода в logic.js:</div>';
+
+  if (pasteBtn) {
+    pasteBtn.style.cssText = 'margin:0 0 10px 0;background:#37474f;';
+    codeCard.appendChild(pasteBtn);
+  }
+  if (appendBtn) {
+    appendBtn.style.cssText = 'margin:0 0 22px 0;';
+    codeCard.appendChild(appendBtn);
+  }
+
+  rawBox.placeholder = 'Поле для кода (нажмите «Вставить код из буфера» выше или вставьте сюда)...';
+  rawBox.style.cssText = 'margin:0;min-height:140px;';
+  codeCard.appendChild(rawBox);
+})();
