@@ -2240,3 +2240,44 @@ window.aiSelfUpdate = async () => {
     setStatus('Заблокировано (ошибка/синтаксис): ' + e.message, true);
   }
 };
+
+(() => {
+  const STYLE_ID = 'milkRoseButtonStyle';
+  if (document.getElementById(STYLE_ID)) return;
+
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = `
+    button:not(.btn-danger):not(.danger):not([data-danger="true"]):not(.delete):not(.btn-delete):not([data-action="delete"]):not([data-action="remove"]):not(.remove-btn):not(.btn-remove),
+    .btn:not(.btn-danger):not(.danger):not([data-danger="true"]):not(.delete):not(.btn-delete):not([data-action="delete"]):not([data-action="remove"]):not(.remove-btn):not(.btn-remove) {
+      background: #F4C2C2 !important;
+      color: #2A1A1F !important;
+      border-color: #E0A8A8 !important;
+    }
+    button:not(.btn-danger):not(.danger):not([data-danger="true"]):not(.delete):not(.btn-delete):not([data-action="delete"]):not([data-action="remove"]):not(.remove-btn):not(.btn-remove):hover,
+    .btn:not(.btn-danger):not(.danger):not([data-danger="true"]):not(.delete):not(.btn-delete):not([data-action="delete"]):not([data-action="remove"]):not(.remove-btn):not(.btn-remove):hover {
+      background: #EFB0B0 !important;
+      color: #2A1A1F !important;
+    }
+    button:not(.btn-danger):not(.danger):not([data-danger="true"]):not(.delete):not(.btn-delete):not([data-action="delete"]):not([data-action="remove"]):not(.remove-btn):not(.btn-remove):active,
+    .btn:not(.btn-danger):not(.danger):not([data-danger="true"]):not(.delete):not(.btn-delete):not([data-action="delete"]):not([data-action="remove"]):not(.remove-btn):not(.btn-remove):active {
+      background: #E8A0A0 !important;
+      color: #2A1A1F !important;
+    }
+    button:not(.btn-danger):not(.danger):not([data-danger="true"]):not(.delete):not(.btn-delete):not([data-action="delete"]):not([data-action="remove"]):not(.remove-btn):not(.btn-remove):disabled,
+    .btn:not(.btn-danger):not(.danger):not([data-danger="true"]):not(.delete):not(.btn-delete):not([data-action="delete"]):not([data-action="remove"]):not(.remove-btn):not(.btn-remove):disabled {
+      background: #F4C2C2 !important;
+      color: #2A1A1F !important;
+      opacity: 0.6;
+    }
+    .btn-danger, .danger, [data-danger="true"], .delete, .btn-delete,
+    [data-action="delete"], [data-action="remove"], .remove-btn, .btn-remove {
+      background: #c62828 !important;
+      color: #ffffff !important;
+      border-color: #8e0000 !important;
+    }
+  `;
+
+  const head = document.head || document.getElementsByTagName('head')[0];
+  if (head) head.appendChild(style);
+})();
