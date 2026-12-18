@@ -3793,3 +3793,53 @@ Reply STRICTLY in valid JSON without markdown:
     await prevConf();
   };
 })();
+
+(() => {
+  window.extractJson = (raw) => {
+    let s = String(raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```json|```/gi, '').trim();
+    const a = s.indexOf('{'), b = s.lastIndexOf('}');
+    if (a !== -1 && b > a) s = s.slice(a, b + 1);
+    return JSON.parse(s);
+  };
+
+  window.scanBookCharacters = async () => {
+    if (!window.db.books?.length) return alert('Сначала загрузите книгу во вкладке Сюжет');
+    const rawNames = document.getElementById('bookCharsInp').value.split(',').map(s => s.trim()).filter(Boolean);
+    if (!rawNames.length) return alert('Введите хотя бы одно имя героя');
+
+    let acc = {};
+    rawNames.forEach(n => acc[n] = '');
+
+    for (let i = 0; i < window.db.books.length; i++) {
+      const b = window.db.books[i];
+      try {
+        const m = await window.fetchMeta(b.file);
+        const fullText = decodeURIComponent(escape(atob(m.content.replace(/\n/g, ''))));
+        const step = 45000, totalSub = Math.ceil(fullText.length / step);
+
+        for (let s = 0; s < totalSub; s++) {
+          const chunk = fullText.slice(s * step, (s + 1) * step);
+          setStatus(`Часть ${i + 1}/${window.db.books.length} (блок ${s + 1}/${totalSub})...`, false);
+          const prompt = `Extract ONLY canonical physical appearance details explicitly written in this text for: ${JSON.stringify(rawNames)}.
+Existing profiles: ${JSON.stringify(acc)}.
+Rules: Strict literal accuracy from text ONLY (face, eyes, hair, height, build, scars/moles, age traits, signature clothes). Merge new findings with existing notes into rich, detailed cinematic English portraiture prompts (1000-1400 chars per character).
+Output ONLY a raw JSON object starting with { and ending with }. No intro text, no markdown:\n\n${chunk}`;
+
+          const resTxt = await window.callAI([{ role: 'user', content: prompt }], true);
+          const parsed = window.extractJson(resTxt);
+          rawNames.forEach(n => { if (parsed[n]) acc[n] = parsed[n]; });
+        }
+      } catch (e) { setStatus(`Сбой на части ${i + 1}: ${e.message}`, true); return; }
+    }
+
+    rawNames.forEach((n, idx) => {
+      if (!acc[n]) return;
+      let ch = window.db.characters.find(c => c.name.toLowerCase() === n.toLowerCase());
+      if (!ch) window.db.characters.push({ id: Date.now() + idx, name: n, base: '', abs_prompt: '', book_prompt: acc[n], photos: [] });
+      else ch.book_prompt = acc[n];
+    });
+    document.getElementById('bookCharsInp').value = '';
+    await window.saveDB();
+    setStatus('Каноничные образы по книге сохранены!', false);
+  };
+})();
