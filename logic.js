@@ -3957,3 +3957,164 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
   };
   if (window.renderAll) window.renderAll();
 })();
+
+(() => {
+  // 1. Обновляем сборку блока героя с учетом точного роста и веса
+  const prevHeroChunk = window.buildHeroChunk;
+  window.buildHeroChunk = () => {
+    const res = prevHeroChunk ? prevHeroChunk() : null;
+    if (!res) return null;
+    const ch = window.db.characters.find(c => c.id == document.getElementById('manChar')?.value);
+    if (ch && (ch.height || ch.weight)) {
+      const bio = [ch.height ? `height ${ch.height} cm` : '', ch.weight ? `weight ${ch.weight} kg` : ''].filter(Boolean).join(', ');
+      if (bio && !res.prompt.includes(bio)) {
+        res.prompt = res.prompt.replace(`[CHARACTER: ${ch.name}]`, `[CHARACTER: ${ch.name} (${bio})]`);
+      }
+    }
+    return res;
+  };
+
+  // 2. Вшиваем сравнение роста/веса всех героев в кадре в общую сборку
+  const prevManual = window.buildManualPrompt;
+  window.buildManualPrompt = async () => {
+    if (prevManual) await prevManual();
+    const list = window.sceneCast?.length ? window.sceneCast : (window.buildHeroChunk() ? [window.buildHeroChunk()] : []);
+    if (list.length >= 2) {
+      const stats = list.map(item => {
+        const ch = window.db.characters.find(c => c.name === item.name);
+        if (!ch || (!ch.height && !ch.weight)) return null;
+        return `${ch.name}: ${ch.height ? ch.height + ' cm' : ''}${ch.height && ch.weight ? ', ' : ''}${ch.weight ? ch.weight + ' kg' : ''}`;
+      }).filter(Boolean);
+
+      if (stats.length >= 2) {
+        const scaleBlock = `[GROUP BIOMETRIC SCALE: ${stats.join(' vs ')} — strictly maintain true height difference and body mass proportions between characters]`;
+        const curEn = window.lastEnPrompt || document.getElementById('outPrompt').value;
+        if (curEn && !curEn.includes('[GROUP BIOMETRIC SCALE:')) {
+          window.lastEnPrompt = scaleBlock + ', ' + curEn;
+          if (document.getElementById('outLang')?.value !== 'ru') {
+            document.getElementById('outPrompt').value = window.lastEnPrompt;
+          }
+        }
+      }
+    }
+  };
+
+  // 3. Добавляем рост и вес в редактор постоянных черт героя
+  const prevEditor = window.openHeroTraitsEditor;
+  window.openHeroTraitsEditor = (cid) => {
+    if (prevEditor) prevEditor(cid);
+    const c = window.db.characters.find(x => x.id == cid);
+    const ed = document.getElementById('heroTraitsEditor');
+    const absTa = document.getElementById('edHeroAbs');
+    if (!c || !ed || !absTa || document.getElementById('edHeroBioRow')) return;
+
+    absTa.insertAdjacentHTML('beforebegin', `
+      <div id="edHeroBioRow" style="display:flex;gap:8px;margin-bottom:6px;">
+        <div style="flex:1;">
+          <span class="lbl">Рост (см):</span>
+          <input id="edHeroHeight" type="number" min="50" max="250" value="${c.height || ''}" placeholder="Напр. 162">
+        </div>
+        <div style="flex:1;">
+          <span class="lbl">Вес (кг):</span>
+          <input id="edHeroWeight" type="number" min="20" max="250" value="${c.weight || ''}" placeholder="Напр. 52">
+        </div>
+      </div>`);
+
+    const saveBtn = document.getElementById('btnSaveHeroTraits');
+    if (saveBtn) {
+      const origClick = saveBtn.onclick;
+      saveBtn.onclick = async (e) => {
+        const h = Number(document.getElementById('edHeroHeight')?.value);
+        const w = Number(document.getElementById('edHeroWeight')?.value);
+        c.height = h > 0 ? h : '';
+        c.weight = w > 0 ? w : '';
+        if (origClick) await origClick(e);
+      };
+    }
+  };
+
+  // Отображение роста и веса в карточках героев
+  const prevRender = window.renderAll;
+  window.renderAll = () => {
+    if (prevRender) prevRender();
+    (window.db?.characters || []).forEach(c => {
+      if (!c.height && !c.weight) return;
+      const card = Array.from(document.querySelectorAll('#charList .card')).find(el => el.querySelector('b')?.textContent === c.name);
+      if (card && !card.querySelector('.bio-badge')) {
+        const b = card.querySelector('b');
+        const info = [c.height ? `${c.height} см` : '', c.weight ? `${c.weight} кг` : ''].filter(Boolean).join(', ');
+        b.insertAdjacentHTML('afterend', ` <span class="bio-badge" style="color:#ffb74d;font-size:12px;">[${info}]</span>`);
+      }
+    });
+  };
+
+  // 4. Заменяем старую кнопку ИИ-очистки на кнопки ФОТО и ВИДЕО с длительностью
+  const oldRefine = document.getElementById('btnRefineAI');
+  if (oldRefine && !document.getElementById('genMediaAiBar')) {
+    const bar = document.createElement('div');
+    bar.id = 'genMediaAiBar';
+    bar.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin:8px 0;';
+    bar.innerHTML = `
+      <button type="button" id="btnGenPhotoAI" style="margin:0;padding:10px;font-size:14px;">📸 Собрать ИИ-промт для генератора ФОТО</button>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button type="button" id="btnGenVideoAI" style="flex:1;margin:0;padding:10px;font-size:14px;">🎬 Собрать ИИ-промт для ВИДЕО</button>
+        <div style="width:95px;display:flex;align-items:center;gap:4px;background:#1e1e1e;border:1px solid #444;border-radius:6px;padding:0 6px;">
+          <input id="vidDurationSec" type="number" min="1" max="300" value="5" style="margin:0;padding:8px 2px;border:none;background:transparent;text-align:center;font-weight:bold;">
+          <span style="font-size:12px;color:#aaa;">сек</span>
+        </div>
+      </div>`;
+    oldRefine.replaceWith(bar);
+
+    document.getElementById('btnGenPhotoAI').onclick = () => window.buildFinalMediaPrompt('photo');
+    document.getElementById('btnGenVideoAI').onclick = () => window.buildFinalMediaPrompt('video');
+  }
+
+  window.buildFinalMediaPrompt = async (mode) => {
+    const out = document.getElementById('outPrompt');
+    const raw = (window.lastEnPrompt || out.value || '').trim();
+    if (!raw) return alert('Сначала соберите сцену, героев или действие');
+    const lang = document.getElementById('outLang')?.value === 'ru' ? 'Russian' : 'English';
+    const sec = Math.max(1, Number(document.getElementById('vidDurationSec')?.value) || 5);
+
+    setStatus(mode === 'photo' ? 'ИИ собирает детальный промт для ФОТО...' : `ИИ собирает покадровый промт для ВИДЕО (${sec} сек)...`, false);
+
+    const commonRules = [
+      'STRICT PRESERVATION & BIOMETRIC ACCURACY RULES:',
+      '1. NEVER cut, summarize, or omit ANY physical trait, mole, scar, facial feature, hairstyle, or clothing detail from [CHARACTER: ...] descriptions.',
+      '2. Strictly enforce exact height (cm) and weight (kg) proportions and relative size differences between characters (from [GROUP BIOMETRIC SCALE: ...] and character specs).',
+      '3. Resolve outfit/framing overrides cleanly (if NEW OUTFIT is given, completely remove previous garments; if safe framing is requested, frame shoulders/back/close-up without explicit intimate zones).',
+      '4. Strip leftover reference photo artifacts (smartphones, mirror selfies, bouquets) unless part of the action.',
+      '5. Remove raw technical bracket tags ([CHARACTER: ...], [LOCATION: ...], [SCENE: ...], [GROUP BIOMETRIC SCALE: ...]) and write cohesive, vivid, photorealistic prose.'
+    ];
+
+    const modeRules = mode === 'photo'
+      ? [
+          `TARGET FORMAT: Single high-resolution still photograph / cinematic film frame in ${lang}.`,
+          '6. Freeze the peak dramatic moment into ONE crisp, static photographic composition (describe lens, depth of field, pose, facial expression, gaze direction, lighting, and textures).',
+          '7. Do NOT write video timelines, multi-second camera trajectories, or sequential actions over time.'
+        ]
+      : [
+          `TARGET FORMAT: Detailed AI video generation prompt with an EXACT total duration of ${sec} seconds, written in ${lang}.`,
+          `6. Structure the entire ${sec}-second sequence clearly with explicit timestamp beats covering 0s to ${sec}s (whether it is a tight ${sec}-second micro-action or a full ${sec}-second multi-beat scene, preserve 100% of visual traits, moles, height/weight ratios, and every plot beat from start to finish).`,
+          '7. DIALOGUE INTEGRITY (CRITICAL): NEVER alter, paraphrase, summarize, or invent dialogue. Keep EVERY spoken line 100% verbatim and explicitly label the speaker before each line (e.g., `Nata says: "..."` or `Ната говорит: «...»`), describing lip movement, breath, and facial emotion while speaking.'
+        ];
+
+    try {
+      const prompt = [
+        'You are an elite AI cinematography and prompt engineering director.',
+        ...commonRules,
+        ...modeRules,
+        'Return ONLY the final ready-to-use prompt text without intro comments or markdown fences.',
+        '\nRAW SCENE DATA:\n' + raw
+      ].join('\n');
+
+      const res = await window.callAI([{ role: 'user', content: prompt }], true);
+      out.value = res.trim();
+      setStatus(mode === 'photo' ? 'Промт для генератора ФОТО готов!' : `Промт для ВИДЕО (${sec} сек) готов!`, false);
+    } catch (e) {
+      setStatus('Ошибка сборки: ' + e.message, true);
+    }
+  };
+
+  if (window.renderAll) window.renderAll();
+})();
