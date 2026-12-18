@@ -2644,3 +2644,19 @@ window.refinePromptWithAI = async () => {
     rb.onclick = window.recoverLostItems;
   }
 })();
+
+(() => {
+  const prevCall = window.callAI;
+  window.callAI = async (msgs, textOnly = false) => {
+    const c = msgs?.[0]?.content;
+    if (Array.isArray(c) && c[0]?.text?.includes('Analyze ALL people')) {
+      c[0].text += [
+        '\nSTRICT SOLO & ANATOMY RULES:',
+        '1. In individual body_prompt, nude_prompt, full_prompt, and abs_prompt, NEVER mention other people standing nearby (do NOT write "standing in front of a man" or "next to someone"). Use nearby people ONLY internally to judge height, then state the character\'s own stature directly (e.g. "petite, short stature").',
+        '2. Respect the exact age: NEVER describe an adult (18+) as a teenager or adolescent.',
+        '3. If a woman is visibly pregnant, you MUST explicitly describe the pregnant belly and estimated month (e.g. "visibly pregnant in her third trimester / ~8th month with a prominent, rounded pregnant belly") in body_prompt, nude_prompt, and full_prompt — never hide it behind "slender ectomorph".'
+      ].join('\n');
+    }
+    return await prevCall(msgs, textOnly);
+  };
+})();
