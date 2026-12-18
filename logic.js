@@ -3516,3 +3516,136 @@ Reply STRICTLY in valid JSON without markdown:
 
   setTimeout(window.updContUI, 1000);
 })();
+
+(() => {
+  const selScene = document.getElementById('selScene');
+  if (!selScene || document.getElementById('contSceneWrap')) return;
+
+  selScene.insertAdjacentHTML('beforebegin', `
+    <div id="contSceneWrap" class="card" style="padding:8px;margin-bottom:8px;border-color:#ef6c00;">
+      <span class="lbl" style="color:#ffb74d;">Непрерывная история (последний кусок сверху):</span>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <select id="selContScene" onchange="pickSceneSource('cont')" style="margin:0;flex:1;"></select>
+        <button type="button" onclick="clearPickedScenes()" style="width:auto;padding:10px 12px;margin:0;background:#444 !important;color:#fff !important;">✕</button>
+      </div>
+    </div>
+    <span class="lbl">Или отдельная ручная сцена:</span>
+    <div id="manSceneRow" style="display:flex;gap:6px;align-items:center;margin-bottom:10px;">
+      <button type="button" id="btnClrManScene" onclick="clearPickedScenes()" style="width:auto;padding:10px 12px;margin:0;background:#444 !important;color:#fff !important;">✕</button>
+    </div>`);
+
+  selScene.style.margin = '0';
+  selScene.style.flex = '1';
+  selScene.onchange = () => window.pickSceneSource('manual');
+  document.getElementById('manSceneRow').prepend(selScene);
+
+  const isContItem = (s) => Boolean(s?.is_cont || /^Полный \d+/i.test((s?.title || '').trim()));
+
+  window.clearPickedScenes = () => {
+    selScene.value = '';
+    const cs = document.getElementById('selContScene');
+    if (cs) cs.value = '';
+    document.getElementById('outPrompt').value = '';
+    window.lastEnPrompt = '';
+    document.getElementById('photoLinks').innerHTML = '';
+    if (window.buildManualPrompt) window.buildManualPrompt();
+  };
+
+  window.pickSceneSource = async (src) => {
+    const cs = document.getElementById('selContScene');
+    if (src === 'cont' && cs) selScene.value = '';
+    if (src === 'manual' && cs) cs.value = '';
+    const idx = src === 'cont' ? cs?.value : selScene.value;
+    if (idx !== '' && idx !== undefined) {
+      await window.buildPrompt(Number(idx));
+    }
+    if (window.buildManualPrompt) await window.buildManualPrompt();
+  };
+
+  window.renderBooksAndScenes = () => {
+    const bSel = document.getElementById('bookPartSel');
+    if (bSel) {
+      const cur = bSel.value;
+      bSel.innerHTML = window.db.books.length ? '' : '<option value="">-- Нет частей --</option>';
+      window.db.books.forEach((b, i) => bSel.innerHTML += `<option value="${i}">${b.title}</option>`);
+      if (cur !== '' && window.db.books[cur]) bSel.value = cur;
+    }
+
+    const sList = document.getElementById('sceneList');
+    const cs = document.getElementById('selContScene');
+    const curMan = selScene.value;
+    const curCont = cs ? cs.value : '';
+
+    if (sList) sList.innerHTML = '';
+    selScene.innerHTML = '<option value="">-- Ручная сцена: не выбрана --</option>';
+    if (cs) cs.innerHTML = '<option value="">-- Непрерывная история: не выбрана --</option>';
+
+    const contEntries = [];
+    (window.db.timeline || []).forEach((s, i) => {
+      if (sList) {
+        sList.insertAdjacentHTML('afterbegin', `<div class="card"><b>${s.title}</b><br><small>${(s.prompt || s.action || '').slice(0, 220)}...</small></div>`);
+      }
+      if (isContItem(s)) {
+        contEntries.push({ s, i });
+      } else {
+        selScene.innerHTML += `<option value="${i}">${s.title}</option>`;
+      }
+    });
+
+    if (cs) {
+      contEntries.slice(-15).reverse().forEach(({ s, i }) => {
+        cs.innerHTML += `<option value="${i}">${s.title}</option>`;
+      });
+      if (curCont !== '' && window.db.timeline[curCont]) cs.value = curCont;
+    }
+    if (curMan !== '' && window.db.timeline[curMan]) selScene.value = curMan;
+  };
+
+  const origBuildPrompt = window.buildPrompt;
+  window.buildPrompt = async (forcedIdx) => {
+    const cs = document.getElementById('selContScene');
+    let idx = forcedIdx !== undefined ? String(forcedIdx) : (selScene.value || cs?.value || '');
+    if (idx !== '' && window.db.timeline[idx]) {
+      if (isContItem(window.db.timeline[idx])) {
+        if (cs) cs.value = idx;
+        selScene.value = '';
+      } else {
+        selScene.value = idx;
+        if (cs) cs.value = '';
+      }
+    }
+    if (origBuildPrompt) await origBuildPrompt();
+    const s = window.db.timeline[idx];
+    if (s) {
+      const anchor = window.db.settings.style_anchor ? ', ' + window.db.settings.style_anchor : '';
+      const txt = (s.prompt || s.action || '') + anchor;
+      document.getElementById('outPrompt').value = txt;
+      window.lastEnPrompt = txt;
+      if (document.getElementById('outLang')?.value === 'ru' && window.applyOutLang) {
+        await window.applyOutLang();
+      }
+    }
+  };
+
+  const origBuildManual = window.buildManualPrompt;
+  window.buildManualPrompt = async () => {
+    const cs = document.getElementById('selContScene');
+    const savedCont = cs?.value || '';
+    if (!selScene.value && savedCont) {
+      const tmp = document.createElement('option');
+      tmp.id = 'tmpContOpt';
+      tmp.value = savedCont;
+      selScene.appendChild(tmp);
+      selScene.value = savedCont;
+    }
+    if (origBuildManual) await origBuildManual();
+    const tmp = document.getElementById('tmpContOpt');
+    if (tmp) {
+      tmp.remove();
+      selScene.value = '';
+      if (cs) cs.value = savedCont;
+    }
+  };
+
+  window.renderBooksAndScenes();
+})();
