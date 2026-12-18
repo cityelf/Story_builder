@@ -3649,3 +3649,96 @@ Reply STRICTLY in valid JSON without markdown:
 
   window.renderBooksAndScenes();
 })();
+
+(() => {
+  const oldInput = document.getElementById('aiModel');
+  if (!oldInput) return;
+  if (oldInput.tagName === 'SELECT') return;
+
+  const sel = document.createElement('select');
+  sel.id = 'aiModel';
+  sel.className = oldInput.className || '';
+  sel.style.cssText = oldInput.style.cssText || '';
+  sel.setAttribute('onchange', "localStorage.setItem('ai_model', this.value); if (window.onAiModelChange) window.onAiModelChange(this.value);");
+
+  const saved = localStorage.getItem('ai_model') || '';
+  sel.innerHTML = saved ? `<option value="${saved}">${saved}</option>` : '<option value="">-- Загрузка моделей... --</option>';
+
+  oldInput.parentNode.replaceChild(sel, oldInput);
+
+  const EXCLUDE = ['exp', 'free', 'mini', 'nano', 'audio', 'tts', 'whisper', 'image', 'flux', 'midjourney', 'dall'];
+
+  const isExcluded = (id) => {
+    const low = id.toLowerCase();
+    return EXCLUDE.some(w => low.includes(w));
+  };
+
+  const rank = (id) => {
+    const low = id.toLowerCase();
+    if (low.startsWith('x-ai/grok') || low.includes('grok')) return 0;
+    if (low.includes('qwen')) return 1;
+    if (low.includes('deepseek')) return 2;
+    if (low.includes('mistral')) return 3;
+    return 4;
+  };
+
+  const pickDefault = (models) => {
+    const grok = models.find(m => m.toLowerCase().includes('grok'));
+    if (grok) return grok;
+    const qwen = models.find(m => m.toLowerCase().includes('qwen'));
+    if (qwen) return qwen;
+    return models[0] || '';
+  };
+
+  const loadModels = async () => {
+    try {
+      const token = (document.getElementById('aiToken')?.value || localStorage.getItem('ai_token') || '').trim();
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = 'Bearer ' + token;
+
+      const res = await fetch('https://api.vsegpt.ru/v1/models', { headers });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []);
+      let ids = list.map(m => (typeof m === 'string' ? m : (m.id || m.name || ''))).filter(Boolean);
+      ids = ids.filter(id => !isExcluded(id));
+      ids.sort((a, b) => {
+        const ra = rank(a), rb = rank(b);
+        if (ra !== rb) return ra - rb;
+        return a.localeCompare(b);
+      });
+
+      if (!ids.length) {
+        sel.innerHTML = '<option value="">-- Нет доступных моделей --</option>';
+        return;
+      }
+
+      const savedNow = localStorage.getItem('ai_model') || '';
+      const hasSaved = savedNow && ids.includes(savedNow);
+      const chosen = hasSaved ? savedNow : pickDefault(ids);
+
+      sel.innerHTML = ids.map(id => `<option value="${id}">${id}</option>`).join('');
+      sel.value = chosen;
+      localStorage.setItem('ai_model', chosen);
+      if (window.onAiModelChange) window.onAiModelChange(chosen);
+    } catch (err) {
+      const savedNow = localStorage.getItem('ai_model') || '';
+      if (savedNow) {
+        sel.innerHTML = `<option value="${savedNow}">${savedNow}</option>`;
+      } else {
+        sel.innerHTML = '<option value="">-- Ошибка загрузки моделей --</option>';
+      }
+      console.warn('aiModel load failed:', err);
+    }
+  };
+
+  loadModels();
+
+  const tokenEl = document.getElementById('aiToken');
+  if (tokenEl) {
+    tokenEl.addEventListener('change', () => {
+      localStorage.setItem('ai_token', tokenEl.value || '');
+      loadModels();
+    });
+  }
+})();
