@@ -4581,3 +4581,147 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
       </div>`);
   };
 })();
+
+(() => {
+  // Собираем эталонный сырой пакет напрямую из выбранных в интерфейсе элементов (без промежуточного сжатия переводами)
+  window.collectRawSceneBundle = () => {
+    const castList = window.sceneCast?.length ? window.sceneCast : (window.buildHeroChunk() ? [window.buildHeroChunk()] : []);
+    const g = window.db.groups?.[document.getElementById('manGroup')?.value];
+    const gMode = document.getElementById('manGroupMode')?.value || 'full';
+    const loc = window.db.locations?.[document.getElementById('manLoc')?.value];
+    const locPlace = document.getElementById('manLocPlace')?.value.trim() || '';
+    const sIdx = document.getElementById('selScene')?.value || document.getElementById('selContScene')?.value || '';
+    const sceneObj = (sIdx !== '' && window.db.timeline?.[sIdx]) ? window.db.timeline[sIdx] : null;
+    const cam = document.getElementById('manCam')?.value || '';
+    const light = document.getElementById('manLight')?.value || '';
+    const act = document.getElementById('manAction')?.value.trim() || '';
+    const anchor = window.db.settings?.style_anchor || '';
+
+    const blocks = [];
+
+    // 1. Полные карточки всех героев из "В кадре"
+    if (castList.length) {
+      blocks.push('=== ACTIVE CHARACTERS IN FRAME (USE 100% OF THEIR VISUAL DETAILS, NEVER SUMMARIZE) ===');
+      castList.forEach((item, i) => {
+        const ch = window.db.characters.find(c => c.name === item.name);
+        const bio = ch && (ch.height || ch.weight)
+          ? ` [Height: ${ch.height || '?'} cm, Weight: ${ch.weight || '?'} kg]`
+          : '';
+        blocks.push(`Character #${i + 1}: ${item.prompt}${bio}`);
+      });
+
+      const stats = castList.map(item => {
+        const ch = window.db.characters.find(c => c.name === item.name);
+        return ch && (ch.height || ch.weight) ? `${ch.name} (${ch.height || '?'} cm, ${ch.weight || '?'} kg)` : null;
+      }).filter(Boolean);
+      if (stats.length >= 2) {
+        blocks.push(`=== BIOMETRIC SCALE COMPARISON ===\n${stats.join(' vs ')}`);
+      }
+    }
+
+    // 2. Групповой референс
+    if (g) {
+      blocks.push('=== GROUP REFERENCE ===\n' + ((gMode === 'scale' && g.scale_prompt) ? g.scale_prompt : g.prompt));
+    }
+
+    // 3. Локация
+    if (loc) {
+      blocks.push(`=== LOCATION: ${loc.title} ===\n${loc.prompt}${locPlace ? '\nPlacement: ' + locPlace : ''}`);
+    }
+
+    // 4. Полный текст сцены (и литературный оригинал, и раскадровка)
+    if (sceneObj) {
+      blocks.push(`=== SCENE ACTION & DIALOGUE: ${sceneObj.title} ===\n${sceneObj.prompt || sceneObj.action || ''}`);
+      if (sceneObj.raw_text) {
+        blocks.push(`=== ORIGINAL NOVEL SOURCE TEXT (FOR EXACT DIALOGUE & MICRO-DETAILS) ===\n${sceneObj.raw_text}`);
+      }
+    }
+
+    if (act) blocks.push(`=== EXTRA ACTION ===\n${act}`);
+    if (cam) blocks.push(`=== CAMERA ===\n${cam}`);
+    if (light) blocks.push(`=== LIGHTING ===\n${light}`);
+    if (anchor) blocks.push(`=== STYLE ANCHOR ===\n${anchor}`);
+
+    return blocks.join('\n\n');
+  };
+
+  window.buildFinalMediaPrompt = async (mode) => {
+    const bundle = window.collectRawSceneBundle();
+    const fallback = (window.lastEnPrompt || document.getElementById('outPrompt').value || '').trim();
+    const sourceData = bundle.trim() || fallback;
+    if (!sourceData) return alert('Сначала выберите героев или сцену');
+
+    const lang = document.getElementById('outLang')?.value === 'ru' ? 'Russian' : 'English';
+    const sec = Math.max(2, Number(document.getElementById('vidDurationSec')?.value) || 15);
+    const clipsBox = document.getElementById('videoClipsBox');
+    if (clipsBox) clipsBox.innerHTML = '';
+    const out = document.getElementById('outPrompt');
+
+    if (mode === 'photo') {
+      setStatus('ИИ собирает полный фото-промт со всеми канонами героев...', false);
+      try {
+        const prompt = [
+          'You are an elite AI cinematography prompt writer.',
+          `Write ONE exhaustively detailed still-photograph prompt in ${lang} (minimum 2000-3500 characters).`,
+          'STRICT RULES:',
+          '1. DO NOT SUMMARIZE OR COMPRESS CHARACTER APPEARANCES! For EVERY character listed in ACTIVE CHARACTERS IN FRAME, include their COMPLETE physical profile (facial structure, eyes, hair, build, height in cm, weight in kg, skin marks, and exact clothing) in full rich detail.',
+          '2. Freeze the peak dramatic moment of the scene into a single photographic frame with exact spatial placement, lighting, camera angle, and micro-expressions.',
+          '3. Remove section headers (=== ... ===) and return ONLY the final prompt text.',
+          '\nSOURCE DATA:\n' + sourceData
+        ].join('\n');
+
+        const res = await window.callAI([{ role: 'user', content: prompt }], true);
+        out.value = res.trim();
+        setStatus('Полный промт для ФОТО готов!', false);
+      } catch (e) { setStatus('Ошибка сборки фото: ' + e.message, true); }
+      return;
+    }
+
+    const maxWords = Math.max(8, Math.floor(sec * 2.1));
+    setStatus(`ИИ собирает полные видео-клипы по ${sec} сек со всеми канонами...`, false);
+
+    try {
+      const prompt = [
+        'You are an elite AI film director and visual prompt architect.',
+        `TARGET CLIP DURATION: Strictly ${sec} seconds per clip. Output language: ${lang}.`,
+        '',
+        'ZERO-COMPRESSION CHARACTER & DETAIL MANDATE (CRITICAL):',
+        '- NEVER replace character descriptions with short labels like "a strong man" or "athletic man"!',
+        '- In EVERY SINGLE CLIP, you MUST embed the COMPLETE, FULL-LENGTH physical portrait of EVERY character present in that clip (all facial traits, eyes, hair, height in cm, weight in kg, body proportions, moles/scars, and exact garments from ACTIVE CHARACTERS IN FRAME).',
+        '- Each clip prompt MUST be rich, literary, and deeply detailed (at least 1800 to 3000 characters per clip).',
+        '',
+        'TIMING, SPLIT & DIALOGUE RULES:',
+        `1. Natural speech takes ~2.0–2.2 words/sec + 0.6s pauses (max ~${maxWords} spoken words per ${sec}s clip).`,
+        '2. Split long scenes into sequential ' + sec + '-second clips (Clip 1, Clip 2, Clip 3...) breaking ONLY between completed sentences or completed actions.',
+        '3. Keep 100% of spoken lines VERBATIM from the scene/novel text, explicitly labeling the speaker before every line (e.g. `Алексей говорит: «...»`) along with lip-sync and micro-expressions.',
+        '4. Timestamp beats from 0s to ' + sec + 's inside each clip, include camera and lighting, and remove === headers.',
+        '',
+        'Output ONLY a raw JSON object starting with { and ending with }:',
+        `{"clips":[{"clip_num":1,"duration":${sec},"summary":"Кратко что происходит в клипе на русском","prompt":"Full 1800-3000 char self-contained ${sec}-second video prompt in ${lang} with full character portraits"}]}`,
+        '\nSOURCE DATA:\n' + sourceData
+      ].join('\n');
+
+      const rawReply = await window.callAI([{ role: 'user', content: prompt }], true);
+      const parsed = JSON.parse(rawReply);
+      const clips = Array.isArray(parsed?.clips) ? parsed.clips : [];
+      if (!clips.length) throw new Error('ИИ не вернул список клипов');
+
+      window._generatedClips = clips;
+      out.value = clips[0].prompt;
+
+      if (clipsBox) {
+        clipsBox.innerHTML = `<div style="font-size:13px;color:#ffb74d;margin:6px 0;">🎬 Готово клипов по ${sec} сек: <b>${clips.length}</b> (каждый содержит полные каноны всех 4 героев):</div>` +
+          clips.map((c, idx) => `
+            <div class="card" style="padding:8px;margin-bottom:6px;border-color:#444;">
+              <div style="font-size:12px;color:#90caf9;margin-bottom:4px;"><b>Клип #${idx + 1} (${c.duration || sec} сек):</b> ${c.summary || ''}</div>
+              <textarea rows="5" readonly style="font-size:12px;margin-bottom:6px;background:#141414;">${c.prompt}</textarea>
+              <button type="button" id="btnCopyClip_${idx}" class="clip-copy-btn" onclick="copyClipPrompt(${idx})" style="margin:0;padding:8px;font-size:13px;">📋 Скопировать Клип #${idx + 1}</button>
+            </div>`).join('');
+      }
+
+      setStatus(`Готово! Клипов по ${sec} сек: ${clips.length}`, false);
+    } catch (e) {
+      setStatus('Ошибка сборки видео: ' + e.message, true);
+    }
+  };
+})();
