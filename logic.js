@@ -4256,3 +4256,31 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  window.safeJsonParse = function(raw) {
+    if (typeof raw !== 'string') return JSON.parse(raw);
+    let s = raw.replace(/<think>[\s\S]*?<\/think>/gi, '')
+               .replace(/```(?:json)?|```/gi, '')
+               .replace(/^[^{]*|[^}]*$/g, '')
+               .trim();
+    if (!s) throw new SyntaxError('No JSON object found');
+    return JSON.parse(s);
+  };
+
+  const origParse = JSON.parse;
+  JSON.parse = function(text, reviver) {
+    if (typeof text !== 'string') return origParse.call(this, text, reviver);
+    try {
+      return origParse.call(this, text, reviver);
+    } catch (e) {
+      try {
+        return window.safeJsonParse(text);
+      } catch (e2) {
+        throw e;
+      }
+    }
+  };
+
+  window.extractJson = window.safeJsonParse;
+})();
