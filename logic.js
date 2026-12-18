@@ -4118,3 +4118,123 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
 
   if (window.renderAll) window.renderAll();
 })();
+
+(() => {
+  // Добавляем контейнер для кнопок отдельных клипов под полем outPrompt
+  const out = document.getElementById('outPrompt');
+  if (out && !document.getElementById('videoClipsBox')) {
+    out.insertAdjacentHTML('afterend', `<div id="videoClipsBox" style="margin:8px 0;"></div>`);
+  }
+
+  // Очищаем карточки клипов при сборке фото или сбросе
+  const origBuildManual = window.buildManualPrompt;
+  window.buildManualPrompt = async () => {
+    if (origBuildManual) await origBuildManual();
+    const box = document.getElementById('videoClipsBox');
+    if (box) box.innerHTML = '';
+  };
+
+  window.copyClipPrompt = (idx) => {
+    const item = window._generatedClips?.[idx];
+    if (!item) return;
+    navigator.clipboard.writeText(item.prompt);
+    document.querySelectorAll('.clip-copy-btn').forEach(b => b.style.outline = 'none');
+    const btn = document.getElementById(`btnCopyClip_${idx}`);
+    if (btn) {
+      btn.textContent = `✅ Скопировано: Клип #${idx + 1} (${item.duration} сек)`;
+      btn.style.outline = '2px solid #2e7d32';
+    }
+    setStatus(`Клип #${idx + 1} из ${window._generatedClips.length} скопирован в буфер!`, false);
+  };
+
+  window.buildFinalMediaPrompt = async (mode) => {
+    const raw = (window.lastEnPrompt || document.getElementById('outPrompt').value || '').trim();
+    if (!raw) return alert('Сначала соберите сцену, героев или действие');
+    const lang = document.getElementById('outLang')?.value === 'ru' ? 'Russian' : 'English';
+    const sec = Math.max(2, Number(document.getElementById('vidDurationSec')?.value) || 5);
+    const clipsBox = document.getElementById('videoClipsBox');
+    if (clipsBox) clipsBox.innerHTML = '';
+
+    // Режим ФОТО — один монолитный кадр
+    if (mode === 'photo') {
+      setStatus('ИИ собирает детальный промт для генератора ФОТО...', false);
+      try {
+        const prompt = [
+          'You are an elite AI cinematography and still-photography prompt director.',
+          `TARGET FORMAT: Single high-resolution still photograph / cinematic film frame in ${lang}.`,
+          'STRICT RULES:',
+          '1. Preserve 100% of every physical trait, mole, scar, facial detail, hairstyle, clothing, and exact height (cm) / weight (kg) proportions from [CHARACTER: ...] and [GROUP BIOMETRIC SCALE: ...].',
+          '2. Resolve outfit/framing overrides cleanly (if NEW OUTFIT is given, completely remove old clothes; if safe framing is requested, frame shoulders/back/close-up without explicit intimate zones).',
+          '3. Strip leftover reference photo artifacts (smartphones, selfies, bouquets) unless part of the action.',
+          '4. Freeze the peak dramatic moment into ONE crisp static composition (lens, depth of field, pose, expression, gaze, lighting, micro-textures). Do NOT write video timelines.',
+          '5. Remove all raw bracket tags ([CHARACTER: ...], [LOCATION: ...], [SCENE: ...], [GROUP BIOMETRIC SCALE: ...]) and return ONLY the final prompt text.',
+          '\nRAW SCENE DATA:\n' + raw
+        ].join('\n');
+
+        const res = await window.callAI([{ role: 'user', content: prompt }], true);
+        document.getElementById('outPrompt').value = res.trim();
+        setStatus('Промт для генератора ФОТО готов!', false);
+      } catch (e) { setStatus('Ошибка сборки фото: ' + e.message, true); }
+      return;
+    }
+
+    // Режим ВИДЕО — расчёт физического хронометража и авто-разбивка на клипы по N секунд
+    const maxWords = Math.max(6, Math.floor(sec * 2.1));
+    setStatus(`ИИ рассчитывает хронометраж и делит сцену на клипы по ${sec} сек...`, false);
+
+    try {
+      const prompt = [
+        'You are an elite AI video director and script supervisor specializing in multi-clip continuity without rushing or cutting speech mid-word.',
+        `TARGET CLIP DURATION: Strictly ${sec} seconds per clip. Output language: ${lang}.`,
+        '',
+        'PHYSICAL TIMING & PACING CALCULATOR (CRITICAL):',
+        `1. Natural human speech takes ~2.0–2.2 words per second plus 0.6s breathing/reaction pauses. Therefore, ONE ${sec}-second clip can hold AT MOST ~${maxWords} spoken words alongside physical actions.`,
+        '2. Each distinct physical movement or camera shift requires 1.5–2.5 seconds.',
+        '3. If the entire scene fits comfortably inside ONE ' + sec + '-second clip without rushing speech or crowding actions, output an array with 1 clip.',
+        '4. If the scene is longer than ' + sec + ' seconds, SPLIT it into sequential ' + sec + '-second clips (Clip 1, Clip 2, Clip 3...) so every single action and spoken line breathes naturally and finishes cleanly BEFORE the ' + sec + 's mark.',
+        '5. NEVER cut a sentence or word in half at a clip boundary! Always break between completed sentences or completed physical beats.',
+        '',
+        'SELF-CONTAINED CONTINUITY & VERBATIM DIALOGUE RULES:',
+        '6. EVERY SINGLE CLIP PROMPT MUST BE 100% SELF-CONTAINED: Re-include the full physical traits, moles, scars, exact height (cm)/weight (kg) ratios, outfit details, and location context in EACH clip so the video generator never loses character consistency on Clip 2+.',
+        '7. Explicitly link clips: start Clip 2+ from the exact ending pose, expression, and position of the previous clip.',
+        '8. DIALOGUE INTEGRITY: Keep 100% of spoken lines VERBATIM (never paraphrase, shorten, or invent lines). Always label the speaker clearly before each line (e.g., `Nata says: "..."` or `Ната говорит: «...»`) with lip-sync and micro-expression details.',
+        '9. Timestamp the beats inside each clip from 0s to ' + sec + 's, remove all raw [BRACKET] tags, and resolve outfit/safe-framing rules cleanly.',
+        '',
+        'Reply STRICTLY in valid JSON without markdown fences:',
+        `{"clips":[{"clip_num":1,"duration":${sec},"summary":"Кратко что происходит в этом куске на русском","prompt":"Full self-contained ${sec}-second video prompt in ${lang}"}]}`,
+        '\nRAW SCENE DATA:\n' + raw
+      ].join('\n');
+
+      const rawReply = await window.callAI([{ role: 'user', content: prompt }], true);
+      const parsed = window.extractJson ? window.extractJson(rawReply) : JSON.parse(rawReply.replace(/```json|```/gi, '').trim());
+      const clips = Array.isArray(parsed?.clips) ? parsed.clips : [];
+      if (!clips.length) throw new Error('ИИ не вернул список клипов');
+
+      window._generatedClips = clips;
+
+      // В основное поле кладем Клип #1 (или полный текст с разделителями, если нужен обзор)
+      document.getElementById('outPrompt').value = clips[0].prompt;
+
+      if (clipsBox) {
+        if (clips.length === 1) {
+          clipsBox.innerHTML = `<div class="card" style="border-color:#2e7d32;padding:8px;">
+            <div style="font-size:13px;color:#a5d6a7;margin-bottom:6px;">✅ Сцена полностью поместилась в <b>1 клип (${sec} сек)</b> без сжатия:</div>
+            <button type="button" id="btnCopyClip_0" class="clip-copy-btn green" onclick="copyClipPrompt(0)" style="margin:0;">📋 Скопировать видео-промт (${sec} сек)</button>
+          </div>`;
+        } else {
+          clipsBox.innerHTML = `<div style="font-size:13px;color:#ffb74d;margin:6px 0;">🎬 Сцена разбита на <b>${clips.length} клипа по ${sec} сек</b> (чтобы речь не обрывалась):</div>` +
+            clips.map((c, idx) => `
+              <div class="card" style="padding:8px;margin-bottom:6px;border-color:#444;">
+                <div style="font-size:12px;color:#90caf9;margin-bottom:4px;"><b>Клип #${idx + 1} (${c.duration || sec} сек):</b> ${c.summary || ''}</div>
+                <textarea rows="3" readonly style="font-size:12px;margin-bottom:6px;background:#141414;">${c.prompt}</textarea>
+                <button type="button" id="btnCopyClip_${idx}" class="clip-copy-btn" onclick="copyClipPrompt(${idx})" style="margin:0;padding:8px;font-size:13px;">📋 Скопировать Клип #${idx + 1}</button>
+              </div>`).join('');
+        }
+      }
+
+      setStatus(clips.length === 1 ? `Готов 1 клип на ${sec} сек!` : `Сцена разбита на ${clips.length} клипа по ${sec} сек!`, false);
+    } catch (e) {
+      setStatus('Ошибка сборки видео: ' + e.message, true);
+    }
+  };
+})();
