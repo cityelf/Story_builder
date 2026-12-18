@@ -2521,3 +2521,50 @@ window.refinePromptWithAI = async () => {
     dumpBtn.after(rb);
   }
 })();
+
+(() => {
+  const prevCall = window.callAI;
+  window.callAI = async (msgs, textOnly = false) => {
+    const c = msgs?.[0]?.content;
+    if (Array.isArray(c) && c[0]?.text?.includes('Analyze ALL people')) {
+      c[0].text += '\nCRITICAL ACCURACY RULES: Measure true height relative to other people, doorframes, and furniture (e.g. if a woman reaches only to a man\'s shoulder, explicitly describe her as petite/short stature, NEVER tall/above average). Explicitly note visible pregnancy (including estimated month and belly size) and real body curves in body_prompt and full_prompt, while keeping abs_prompt strictly for permanent non-pregnant petite/tall skeletal height, facial structure, and skin marks.';
+    }
+    return await prevCall(msgs, textOnly);
+  };
+
+  const cleanDupes = () => {
+    if (!window.db) return false;
+    let changed = false;
+    const dedup = (arr) => {
+      const seen = new Set();
+      return (arr || []).filter(x => {
+        const k = (x.title || '').trim().toLowerCase();
+        if (!k || seen.has(k)) { changed = true; return false; }
+        seen.add(k);
+        return true;
+      });
+    };
+    window.db.locations = dedup(window.db.locations);
+    window.db.outfits = dedup(window.db.outfits);
+    return changed;
+  };
+
+  const prevRender = window.renderAll;
+  window.renderAll = () => {
+    cleanDupes();
+    if (prevRender) prevRender();
+    const lList = document.getElementById('locList');
+    if (lList) {
+      lList.innerHTML = (window.db.locations || []).map(l =>
+        l.file
+          ? `<div class="g-item" style="width:95px;"><img data-file="${l.file}"><div>${l.title}</div></div>`
+          : `<div class="card" style="padding:6px 10px;margin:4px 0;font-size:13px;width:100%;">📍 <b>${l.title}</b> <small style="color:#90caf9;">(описание с фото)</small></div>`
+      ).join('');
+      lList.querySelectorAll('img[data-file]').forEach(async img => {
+        try { img.src = await window.getPrivImg(img.getAttribute('data-file')); } catch (e) {}
+      });
+    }
+  };
+
+  setTimeout(() => { if (cleanDupes()) window.saveDB(); else window.renderAll(); }, 1500);
+})();
