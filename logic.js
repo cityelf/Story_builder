@@ -2660,3 +2660,150 @@ window.refinePromptWithAI = async () => {
     return await prevCall(msgs, textOnly);
   };
 })();
+
+(() => {
+  const cf = document.getElementById('cFiles');
+  if (cf && !document.getElementById('uploadHint')) {
+    cf.insertAdjacentHTML('beforebegin', `<input id="uploadHint" placeholder="Обязательный факт для ИИ (напр.: Ната, 23 года, беременна 8 мес)">`);
+  }
+
+  const mv = document.getElementById('manVar');
+  if (mv && !document.getElementById('manVarThumbs')) {
+    mv.insertAdjacentHTML('afterend', `<div id="manVarThumbs" style="display:flex;gap:8px;overflow-x:auto;padding:6px 0;margin-bottom:6px;"></div>`);
+  }
+
+  window.getImgSig = (dataUrl) => new Promise(res => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas'); c.width = 12; c.height = 12;
+      const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, 12, 12);
+      const d = ctx.getImageData(0, 0, 12, 12).data;
+      let sig = '';
+      for (let i = 0; i < d.length; i += 4) sig += Math.round((d[i] + d[i + 1] + d[i + 2]) / 96);
+      res(sig);
+    };
+    img.onerror = () => res('');
+    img.src = dataUrl;
+  });
+
+  const prevCall = window.callAI;
+  window.callAI = async (msgs, textOnly = false) => {
+    const c = msgs?.[0]?.content;
+    const hint = document.getElementById('uploadHint')?.value.trim();
+    if (Array.isArray(c) && c[0]?.text?.includes('Analyze ALL people') && hint) {
+      c[0].text += `\nMANDATORY USER-VERIFIED FACTS (HIGHEST PRIORITY, DO NOT CONTRADICT): ${hint}`;
+    }
+    return await prevCall(msgs, textOnly);
+  };
+
+  const prevConf = window.confirmPhotoSave;
+  window.confirmPhotoSave = async () => {
+    const sig = window.curReview?.dataUrl ? await window.getImgSig(window.curReview.dataUrl) : '';
+    const beforeCounts = new Map(window.db.characters.map(c => [c.id, c.photos.length]));
+    await prevConf();
+    if (!sig) return;
+    let changed = false;
+    window.db.characters.forEach(c => {
+      const prevLen = beforeCounts.get(c.id) || 0;
+      if (c.photos.length > prevLen) {
+        const added = c.photos[c.photos.length - 1];
+        added.sig = sig;
+        const dupIdx = c.photos.findIndex((p, idx) => idx < c.photos.length - 1 && p.sig === sig);
+        if (dupIdx !== -1) {
+          c.photos[dupIdx] = added;
+          c.photos.pop();
+          changed = true;
+        }
+      }
+    });
+    if (changed) await window.saveDB();
+  };
+
+  window.delCharPhoto = async (cid, idx) => {
+    const c = window.db.characters.find(x => x.id == cid);
+    if (!c || !confirm('Удалить этот вариант фото?')) return;
+    c.photos.splice(idx, 1);
+    await window.saveDB();
+  };
+
+  window.editCharPhoto = (cid, idx) => {
+    const c = window.db.characters.find(x => x.id == cid);
+    const p = c?.photos?.[idx];
+    if (!p) return;
+    let ed = document.getElementById('inlinePhotoEditor');
+    if (!ed) {
+      ed = document.createElement('div'); ed.id = 'inlinePhotoEditor'; ed.className = 'card';
+      ed.style.borderColor = '#ff9800';
+      document.getElementById('charList').before(ed);
+    }
+    ed.innerHTML = `<b>Правка: ${c.name} (${p.age} л.)</b>
+      <span class="lbl">Возраст:</span><input id="edPAge" type="number" value="${p.age || 25}">
+      <span class="lbl">Базовая внешность (фигура и черты):</span><textarea id="edPBody" rows="4">${p.body_prompt || ''}</textarea>
+      <span class="lbl">Полное описание с одеждой:</span><textarea id="edPFull" rows="4">${p.full_prompt || ''}</textarea>
+      <button class="green" id="edPSave">Сохранить правку</button>
+      <button type="button" onclick="this.parentElement.remove()" style="background:#555;">Отмена</button>`;
+    ed.scrollIntoView({ behavior: 'smooth' });
+    document.getElementById('edPSave').onclick = async () => {
+      p.age = Number(document.getElementById('edPAge').value) || p.age;
+      p.body_prompt = document.getElementById('edPBody').value.trim();
+      p.full_prompt = document.getElementById('edPFull').value.trim();
+      p.desc = p.body_prompt || p.full_prompt;
+      ed.remove();
+      await window.saveDB();
+    };
+  };
+
+  window.pickThumbVar = (idx) => {
+    const sel = document.getElementById('manVar');
+    const opt = Array.from(sel.options).find(o => o.value.startsWith(idx + '|'));
+    if (opt) { sel.value = opt.value; window.buildManualPrompt(); window.highlightManThumb(); }
+  };
+
+  window.highlightManThumb = () => {
+    const curIdx = (document.getElementById('manVar')?.value || '').split('|')[0];
+    document.querySelectorAll('#manVarThumbs .m-thumb').forEach(el => {
+      el.style.borderColor = el.dataset.idx === curIdx ? '#ef6c00' : '#444';
+      el.style.background = el.dataset.idx === curIdx ? '#2b1d12' : '#181818';
+    });
+  };
+
+  const prevUpdVar = window.updateManVariants;
+  window.updateManVariants = () => {
+    const ch = window.db.characters.find(c => c.id == document.getElementById('manChar').value);
+    if (ch?.photos) ch.photos.sort((a, b) => (a.age || 0) - (b.age || 0));
+    if (prevUpdVar) prevUpdVar();
+    const box = document.getElementById('manVarThumbs');
+    if (!box) return;
+    if (!ch || !ch.photos.length) { box.innerHTML = ''; return; }
+    box.innerHTML = ch.photos.map((p, i) => `
+      <div class="m-thumb" data-idx="${i}" onclick="pickThumbVar(${i})" style="min-width:74px;max-width:74px;border:2px solid #444;border-radius:6px;padding:3px;text-align:center;cursor:pointer;background:#181818;flex-shrink:0;">
+        <img data-file="${p.file}" style="width:64px;height:64px;object-fit:cover;border-radius:4px;display:block;margin:0 auto 3px;">
+        <div style="font-size:11px;line-height:1.2;">#${i + 1} · ${p.age}л</div>
+      </div>`).join('');
+    box.querySelectorAll('img[data-file]').forEach(async img => {
+      try { img.src = await window.getPrivImg(img.getAttribute('data-file')); } catch (e) {}
+    });
+    window.highlightManThumb();
+  };
+
+  document.getElementById('manVar')?.addEventListener('change', window.highlightManThumb);
+
+  const prevRender = window.renderAll;
+  window.renderAll = () => {
+    window.db?.characters?.forEach(c => c.photos?.sort((a, b) => (a.age || 0) - (b.age || 0)));
+    if (prevRender) prevRender();
+    window.db?.characters?.forEach(c => {
+      const card = Array.from(document.querySelectorAll('#charList .card')).find(el => el.querySelector('b')?.textContent === c.name);
+      const items = card?.querySelectorAll('.gallery .g-item');
+      items?.forEach((el, idx) => {
+        if (!el.querySelector('.p-tools')) {
+          el.insertAdjacentHTML('beforeend', `<div class="p-tools" style="display:flex;gap:3px;justify-content:center;margin-top:3px;">
+            <button type="button" onclick="editCharPhoto(${c.id},${idx})" style="padding:2px 5px;font-size:11px;margin:0;">✏️</button>
+            <button type="button" onclick="delCharPhoto(${c.id},${idx})" style="padding:2px 5px;font-size:11px;margin:0;background:#c62828 !important;color:#fff !important;">✕</button>
+          </div>`);
+        }
+      });
+    });
+  };
+  window.renderAll();
+})();
