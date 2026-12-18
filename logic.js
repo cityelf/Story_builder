@@ -2419,3 +2419,40 @@ window.refinePromptWithAI = async () => {
     });
   };
 })();
+
+(() => {
+  window.syncFullDB = async () => {
+    try {
+      const data = await window.fetchMeta('database.json');
+      window.dbSha = data.sha;
+      const raw = JSON.parse(decodeURIComponent(escape(atob(data.content.replace(/\n/g, '')))));
+      window.db = {
+        characters: raw.characters || [],
+        timeline: raw.timeline || [],
+        books: raw.books || [],
+        outfits: raw.outfits || [],
+        groups: raw.groups || [],
+        locations: raw.locations || [],
+        settings: raw.settings || { style_anchor: '' }
+      };
+      window.db.characters.forEach(c => { if (!c.photos) c.photos = []; });
+      if (window.renderAll) window.renderAll();
+    } catch (e) {}
+  };
+  window.syncFullDB();
+
+  const prevSaveDB = window.saveDB;
+  window.saveDB = async () => {
+    const saveLoc = document.getElementById('pSceneSave')?.checked;
+    const locTitle = document.getElementById('pSceneTitle')?.value.trim() || 'Сцена с фото';
+    const locPrompt = window._lastScene?.scene_prompt?.trim() || '';
+    if (saveLoc && locPrompt && window._lastScene) {
+      if (!window.db.locations) window.db.locations = [];
+      window.db.locations.push({ id: Date.now() + 99, title: locTitle, file: '', prompt: locPrompt });
+      window._lastScene = null;
+    }
+    if (!window.db.outfits) window.db.outfits = [];
+    if (!window.db.locations) window.db.locations = [];
+    await prevSaveDB();
+  };
+})();
