@@ -4528,3 +4528,56 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  window.mergeHeroCards = async (targetId, sourceId) => {
+    const target = (window.db.characters || []).find(c => c.id == targetId);
+    const source = (window.db.characters || []).find(c => c.id == sourceId);
+    if (!target || !source || target.id === source.id) return;
+    if (!confirm(`Объединить «${source.name}» в «${target.name}»? Все фото и канон из «${source.name}» перенесутся в «${target.name}», а карточка «${source.name}» удалится.`)) return;
+
+    if (source.book_prompt) {
+      target.book_prompt = target.book_prompt && target.book_prompt !== source.book_prompt
+        ? target.book_prompt + '\n\n' + source.book_prompt
+        : source.book_prompt;
+    }
+    if (source.abs_prompt && !target.abs_prompt) {
+      target.abs_prompt = source.abs_prompt;
+      target.base = source.abs_prompt;
+    }
+    if (!target.height && source.height) target.height = source.height;
+    if (!target.weight && source.weight) target.weight = source.weight;
+
+    const seen = new Set((target.photos || []).map(p => p.file + '|' + p.age));
+    (source.photos || []).forEach(p => {
+      const k = (p.file || '') + '|' + (p.age || '');
+      if (p.file && !seen.has(k)) {
+        seen.add(k);
+        target.photos.push(p);
+      }
+    });
+
+    window.db.characters = window.db.characters.filter(c => c.id != sourceId);
+    const ed = document.getElementById('heroTraitsEditor');
+    if (ed) ed.remove();
+    await window.saveDB();
+    setStatus(`Карточка «${source.name}» успешно объединена с «${target.name}»!`, false);
+  };
+
+  const prevEditor = window.openHeroTraitsEditor;
+  window.openHeroTraitsEditor = (cid) => {
+    if (prevEditor) prevEditor(cid);
+    const c = (window.db.characters || []).find(x => x.id == cid);
+    const ed = document.getElementById('heroTraitsEditor');
+    const others = (window.db.characters || []).filter(x => x.id != cid);
+    if (!c || !ed || !others.length || document.getElementById('heroMergeBox')) return;
+
+    const opts = others.map(o => `<option value="${o.id}">${o.name} (фото: ${(o.photos || []).length}, книга: ${o.book_prompt ? 'да' : 'нет'})</option>`).join('');
+    ed.insertAdjacentHTML('beforeend', `
+      <div id="heroMergeBox" style="margin-top:10px;padding-top:10px;border-top:1px solid #444;">
+        <span class="lbl">Объединить с дублем (перенести фото и канон книги сюда):</span>
+        <select id="selMergeHero">${opts}</select>
+        <button type="button" onclick="mergeHeroCards(${c.id}, document.getElementById('selMergeHero').value)" style="background:#00695c !important;color:#fff !important;margin:0;">🔗 Влить выбранного героя в «${c.name}»</button>
+      </div>`);
+  };
+})();
