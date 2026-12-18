@@ -3843,3 +3843,117 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     setStatus('Каноничные образы по книге сохранены!', false);
   };
 })();
+
+(() => {
+  const prevCall = window.callAI;
+  window.callAI = async (msgs, textOnly = false) => {
+    const c = msgs?.[0]?.content;
+    if (Array.isArray(c) && c[0]?.text && (c[0].text.includes('Analyze ALL people') || c[0].text.includes('Artistic cinema character'))) {
+      c[0].text += '\nAPPEND-ONLY RULE FOR abs_prompt: NEVER erase, shorten, or overwrite existing abs_traits from the DB. Preserve 100% of previously recorded moles, freckles, scars, and anatomical details, and ONLY append newly spotted skin marks or finer details.';
+    }
+    return await prevCall(msgs, textOnly);
+  };
+
+  const prevConf = window.confirmPhotoSave;
+  window.confirmPhotoSave = async () => {
+    const prevAbs = new Map((window.db.characters || []).map(c => [c.id, c.abs_prompt || c.base || '']));
+    await prevConf();
+    let changed = false;
+    (window.db.characters || []).forEach(c => {
+      const oldTxt = (prevAbs.get(c.id) || '').trim();
+      const newTxt = (c.abs_prompt || '').trim();
+      if (oldTxt && newTxt && !newTxt.includes(oldTxt.slice(0, 60))) {
+        c.abs_prompt = oldTxt + ' ' + newTxt;
+        c.base = c.abs_prompt;
+        changed = true;
+      }
+    });
+    if (changed) await window.saveDB();
+  };
+
+  window.openHeroTraitsEditor = (cid) => {
+    const c = window.db.characters.find(x => x.id == cid);
+    if (!c) return;
+    let ed = document.getElementById('heroTraitsEditor');
+    if (!ed) {
+      ed = document.createElement('div');
+      ed.id = 'heroTraitsEditor';
+      ed.className = 'card';
+      ed.style.borderColor = '#ef6c00';
+      document.getElementById('charList').before(ed);
+    }
+    ed.innerHTML = `
+      <b>Постоянные черты и карта примет: ${c.name}</b>
+      <span class="lbl">Абсолютные черты (родинки, шрамы, костяк — не зависят от возраста и одежды):</span>
+      <textarea id="edHeroAbs" rows="6" placeholder="Впишите точное расположение родинок и постоянных черт...">${c.abs_prompt || c.base || ''}</textarea>
+      <span class="lbl">Канон по книге (литературный портрет):</span>
+      <textarea id="edHeroBook" rows="5" placeholder="Канон по тексту книги...">${c.book_prompt || ''}</textarea>
+      <button type="button" id="btnScanMoles" style="background:#5e35b1 !important;color:#fff !important;">🔍 Дособрать родинки и приметы со всех фото (${(c.photos || []).length} шт.)</button>
+      <button type="button" class="green" id="btnSaveHeroTraits">Сохранить изменения</button>
+      <button type="button" onclick="this.parentElement.remove()" style="background:#555 !important;color:#fff !important;">Отмена</button>`;
+    ed.scrollIntoView({ behavior: 'smooth' });
+
+    document.getElementById('btnSaveHeroTraits').onclick = async () => {
+      const a = document.getElementById('edHeroAbs').value.trim();
+      const b = document.getElementById('edHeroBook').value.trim();
+      c.abs_prompt = a;
+      c.base = a;
+      c.book_prompt = b;
+      ed.remove();
+      await window.saveDB();
+      setStatus(`Постоянные черты «${c.name}» сохранены!`, false);
+    };
+
+    document.getElementById('btnScanMoles').onclick = async () => {
+      const photos = c.photos || [];
+      if (!photos.length) return alert('У этого героя пока нет загруженных фото');
+      let currentAbs = document.getElementById('edHeroAbs').value.trim();
+      for (let i = 0; i < photos.length; i++) {
+        setStatus(`Макро-поиск родинок и примет (${c.name}): фото ${i + 1}/${photos.length}...`, false);
+        try {
+          const imgUrl = await window.getPrivImg(photos[i].file);
+          const prompt = [
+            `Perform a forensic-precision macro inspection of the skin and permanent physical features of "${c.name}" on this reference image.`,
+            `EXISTING PERMANENT PROFILE (KEEP 100% INTACT, DO NOT DELETE OR ALTER ANY WORD):`,
+            `"${currentAbs || 'None yet'}"`,
+            `TASK: Inspect face, neck, collarbones, shoulders, chest, arms, back, abdomen, and legs for ANY visible moles, beauty marks, freckles, birthmarks, scars, dimples, or distinctive anatomical landmarks.`,
+            `RULES:`,
+            `1. If you spot new moles/marks/features not yet listed in EXISTING PERMANENT PROFILE, append their exact anatomical coordinates (left/right side, exact placement) and size/color seamlessly to the profile.`,
+            `2. NEVER remove, summarize, or overwrite anything already written in EXISTING PERMANENT PROFILE.`,
+            `3. Ignore clothing, poses, lighting artifacts, and other people in the frame.`,
+            `4. Return ONLY the updated complete English permanent profile text, without quotes or markdown.`
+          ].join('\n');
+          const updated = await window.callAI([{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: imgUrl } }] }]);
+          if (updated && updated.trim()) {
+            currentAbs = updated.trim().replace(/^["']|["']$/g, '');
+            document.getElementById('edHeroAbs').value = currentAbs;
+          }
+        } catch (e) {
+          setStatus(`Сбой на фото ${i + 1}: ${e.message}`, true);
+          return;
+        }
+      }
+      setStatus(`Сканирование завершено! Проверьте дополненный текст и нажмите «Сохранить изменения»`, false);
+    };
+  };
+
+  const prevRender = window.renderAll;
+  window.renderAll = () => {
+    if (prevRender) prevRender();
+    (window.db?.characters || []).forEach(c => {
+      const card = Array.from(document.querySelectorAll('#charList .card')).find(el => el.querySelector('b')?.textContent === c.name);
+      if (card && !card.querySelector('.btn-edit-traits')) {
+        const copyBtn = card.querySelector('button[onclick*="copyAbsPrompt"]');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-edit-traits';
+        btn.textContent = '✏️ Править постоянные черты / дособрать родинки';
+        btn.style.cssText = 'margin-top:6px;padding:6px;font-size:13px;';
+        btn.onclick = () => window.openHeroTraitsEditor(c.id);
+        if (copyBtn) copyBtn.after(btn);
+        else card.appendChild(btn);
+      }
+    });
+  };
+  if (window.renderAll) window.renderAll();
+})();
