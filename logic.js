@@ -2456,3 +2456,68 @@ window.refinePromptWithAI = async () => {
     await prevSaveDB();
   };
 })();
+
+(() => {
+  const fixLoad = async () => {
+    try {
+      const m = await window.fetchMeta('database.json');
+      window.dbSha = m.sha;
+      const r = JSON.parse(decodeURIComponent(escape(atob(m.content.replace(/\n/g, '')))));
+      window.db = {
+        characters: r.characters || [],
+        timeline: r.timeline || [],
+        books: r.books || [],
+        outfits: r.outfits || [],
+        groups: r.groups || [],
+        locations: r.locations || [],
+        settings: r.settings || { style_anchor: '' }
+      };
+      window.db.characters.forEach(c => { if (!c.photos) c.photos = []; });
+      if (window.renderAll) window.renderAll();
+    } catch (e) {}
+  };
+  setTimeout(fixLoad, 700);
+
+  window.recoverLostItems = async () => {
+    setStatus('Поиск затёртых комплектов и локаций в истории GitHub...', false);
+    try {
+      const repoUrl = window.DATA_BASE.replace('/contents/', '/commits?path=database.json&per_page=15');
+      const commits = await (await fetch(repoUrl, { headers: getHeaders() })).json();
+      if (!Array.isArray(commits)) throw new Error('Не удалось прочитать историю коммитов');
+
+      const outMap = new Map((window.db.outfits || []).map(o => [o.title + '|' + (o.prompt || '').slice(0, 40), o]));
+      const locMap = new Map((window.db.locations || []).map(l => [l.title + '|' + (l.prompt || '').slice(0, 40), l]));
+
+      for (const c of commits) {
+        const fileUrl = window.DATA_BASE + 'database.json?ref=' + c.sha;
+        const meta = await (await fetch(fileUrl, { headers: getHeaders() })).json();
+        if (!meta?.content) continue;
+        const old = JSON.parse(decodeURIComponent(escape(atob(meta.content.replace(/\n/g, '')))));
+        (old.outfits || []).forEach(o => {
+          const k = o.title + '|' + (o.prompt || '').slice(0, 40);
+          if (!outMap.has(k)) outMap.set(k, o);
+        });
+        (old.locations || []).forEach(l => {
+          const k = l.title + '|' + (l.prompt || '').slice(0, 40);
+          if (!locMap.has(k)) locMap.set(k, l);
+        });
+      }
+
+      window.db.outfits = Array.from(outMap.values());
+      window.db.locations = Array.from(locMap.values());
+      await window.saveDB();
+      setStatus(`Восстановлено! Одежды: ${window.db.outfits.length}, локаций: ${window.db.locations.length}`, false);
+    } catch (e) { setStatus('Ошибка восстановления: ' + e.message, true); }
+  };
+
+  const dumpBtn = document.getElementById('btnDumpTop');
+  if (dumpBtn && !document.getElementById('btnRecover')) {
+    const rb = document.createElement('button');
+    rb.id = 'btnRecover';
+    rb.type = 'button';
+    rb.textContent = '♻️ Восстановить одежду и локации из истории';
+    rb.style.cssText = 'margin-top:8px;background:#00695c;';
+    rb.onclick = window.recoverLostItems;
+    dumpBtn.after(rb);
+  }
+})();
