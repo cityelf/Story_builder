@@ -2281,3 +2281,84 @@ window.aiSelfUpdate = async () => {
   const head = document.head || document.getElementsByTagName('head')[0];
   if (head) head.appendChild(style);
 })();
+
+(() => {
+  const out = document.getElementById('outPrompt');
+  if (out && !document.getElementById('btnRefineAI')) {
+    const btn = document.createElement('button');
+    btn.id = 'btnRefineAI';
+    btn.type = 'button';
+    btn.textContent = '✨ Собрать чистый промт через ИИ (убрать конфликты)';
+    btn.style.cssText = 'margin:6px 0 8px 0;background:#6a1b9a;';
+    btn.onclick = window.refinePromptWithAI;
+    out.before(btn);
+  }
+})();
+
+const prevHeroChunk = window.buildHeroChunk;
+window.buildHeroChunk = () => {
+  const ch = window.db.characters.find(c => c.id == document.getElementById('manChar').value);
+  const vVal = document.getElementById('manVar').value;
+  if (!ch || !vVal) return null;
+  const [pIdxStr, type] = vVal.split('|'), pIdx = Number(pIdxStr);
+  const p = pIdx >= 0 ? ch.photos[pIdx] : null;
+  const oIdx = document.getElementById('manOutfit').value;
+  const safe = document.getElementById('manSafeFraming')?.value;
+  const hasOverride = (oIdx !== '' && window.db.outfits?.[oIdx]) || safe === 'safe_unclothed';
+
+  let txt = '';
+  if (type === 'abs' || type === 'book') {
+    return prevHeroChunk ? prevHeroChunk() : null;
+  } else if (hasOverride && p && (p.body_prompt || ch.abs_prompt)) {
+    txt = p.body_prompt || ch.abs_prompt || '';
+  } else {
+    txt = type === 'body' ? p.body_prompt :
+          type === 'nude' ? p.nude_prompt :
+          type === 'full' ? p.full_prompt : (p?.desc || ch.base || '');
+  }
+
+  let outLabel = '';
+  if (oIdx !== '' && window.db.outfits?.[oIdx]) {
+    outLabel = window.db.outfits[oIdx].title;
+    txt += ', NEW OUTFIT (replace all previous clothes): ' + window.db.outfits[oIdx].prompt;
+  }
+  if (safe === 'safe_unclothed') {
+    txt += ', FRAMING: completely unclothed bare shoulders/back/skin, tasteful close-up or rear/shadow framing with zero explicit intimate zones.';
+  }
+
+  return {
+    name: ch.name,
+    age: p ? p.age : 'база',
+    label: `${ch.name} (${p ? p.age + ' л.' : 'база'}${outLabel ? ', ' + outLabel : ''}${safe ? ', без интим. зон' : ''})`,
+    prompt: `[CHARACTER: ${ch.name}] ${txt}`,
+    file: p ? p.file : ''
+  };
+};
+
+window.refinePromptWithAI = async () => {
+  const out = document.getElementById('outPrompt');
+  const raw = out.value.trim();
+  if (!raw) return alert('Сначала выберите героя, локацию или действие');
+  const lang = document.getElementById('outLang')?.value === 'ru' ? 'Russian' : 'English';
+  setStatus('ИИ объединяет детали и убирает конфликты...', false);
+  try {
+    const prompt = [
+      'You are an expert prompt engineer for AI video and image generation (Kling, PixVerse, Flux, Midjourney).',
+      `Synthesize the raw scene draft below into ONE seamless, vivid, natural description in ${lang}.`,
+      'STRICT RULES:',
+      '1. Resolve all contradictions: if a NEW OUTFIT is specified, completely remove any old clothing from the character description; if FRAMING specifies unclothed/bare skin without explicit zones, describe bare shoulders/back/skin and tasteful camera framing naturally.',
+      '2. Remove ALL technical tags and meta-commands ([CHARACTER: ...], [LOCATION: ...], NEW OUTFIT, FRAMING:, CAMERA:, LIGHTING:).',
+      '3. Integrate character appearance, clothing, spatial placement in the location, action, camera movement, lighting, and style into smooth, descriptive prose.',
+      '4. Preserve every physical detail (hair, eyes, skin marks, exact outfit textures, age/height proportions) without inventing new plot events.',
+      '5. Return ONLY the final cleaned prompt text, no comments or quotes.',
+      '\nRAW DRAFT:\n' + raw
+    ].join('\n');
+
+    const clean = await window.callAI([{ role: 'user', content: prompt }], true);
+    out.value = clean.trim();
+    if (lang === 'English') window.lastEnPrompt = out.value;
+    setStatus('Чистый промт готов!', false);
+  } catch (e) {
+    setStatus('Ошибка сборки ИИ: ' + e.message, true);
+  }
+};
