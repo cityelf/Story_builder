@@ -5051,3 +5051,46 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     window.loadLinkedScript?.();
   }, 1200);
 })();
+
+(() => {
+  const prevConf = window.confirmPhotoSave;
+  window.confirmPhotoSave = async () => {
+    const affectedIds = new Set();
+    const info = window.curReview?.info;
+    if (info?.people) {
+      info.people.forEach((p, i) => {
+        const act = document.getElementById(`pAct_${i}`)?.value;
+        if (act === 'yes' && p.matched_id) affectedIds.add(Number(p.matched_id));
+        if (act === 'exist') {
+          const eid = Number(document.getElementById(`pExist_${i}`)?.value);
+          if (eid) affectedIds.add(eid);
+        }
+      });
+    }
+    if (prevConf) await prevConf();
+    for (const cid of affectedIds) {
+      if (!window._stopRequested && window.syncHeroTraitsAndVariants) {
+        await window.syncHeroTraitsAndVariants(cid);
+      }
+    }
+  };
+
+  const prevEditor = window.openHeroTraitsEditor;
+  window.openHeroTraitsEditor = (cid) => {
+    if (prevEditor) prevEditor(cid);
+    const c = (window.db?.characters || []).find(x => x.id == cid);
+    const ed = document.getElementById('heroTraitsEditor');
+    const scanBtn = document.getElementById('btnScanMoles');
+    if (!c || !ed || document.getElementById('btnTwoWaySync')) return;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'btnTwoWaySync';
+    btn.textContent = `🔄 Синхронизировать все образы ↔ Абсолютный промт (${(c.photos || []).length} фото)`;
+    btn.style.cssText = 'background:#1565c0 !important;color:#fff !important;';
+    btn.onclick = () => window.syncHeroTraitsAndVariants(c.id);
+
+    if (scanBtn) scanBtn.after(btn);
+    else ed.appendChild(btn);
+  };
+})();
