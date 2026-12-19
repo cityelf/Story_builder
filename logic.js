@@ -4845,3 +4845,209 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  const partSel = document.getElementById('bookPartSel');
+  if (!partSel || document.getElementById('scriptModePanel')) return;
+
+  partSel.insertAdjacentHTML('afterend', `
+    <div id="scriptModePanel" class="card" style="border-color:#2e7d32;padding:8px;margin-bottom:8px;">
+      <div style="display:flex;gap:6px;margin-bottom:6px;">
+        <button type="button" id="btnViewBook" onclick="switchStorySource('book')" style="flex:1;padding:7px 4px;font-size:12px;margin:0;outline:2px solid #ef6c00;">📖 Текст книги</button>
+        <button type="button" id="btnViewScript" onclick="switchStorySource('script')" style="flex:1;padding:7px 4px;font-size:12px;margin:0;">📜 Готовый сценарий</button>
+      </div>
+      <div id="scriptStatusInfo" style="font-size:12px;color:#a5d6a7;margin-bottom:6px;">Сценарий для этой части: проверка...</div>
+      <button type="button" id="btnConvertToScript" onclick="convertPartToScript()" style="margin:0 0 6px 0;padding:9px;font-size:13px;">📜 Переработать часть в 100% сценарий</button>
+      <div style="display:flex;gap:6px;">
+        <button type="button" onclick="saveCurrentScript()" style="flex:1;padding:7px 4px;font-size:12px;margin:0;">💾 Сохранить сценарий</button>
+        <button type="button" onclick="resetCurrentScript()" style="width:auto;padding:7px 10px;font-size:12px;margin:0;background:#444 !important;color:#fff !important;">↺ Сбросить</button>
+      </div>
+    </div>`);
+
+  window._storyViewMode = 'book';
+  window._scriptSha = '';
+  window._cachedBookText = '';
+  window._cachedScriptText = '';
+
+  window.getScriptMeta = () => {
+    const idx = Number(document.getElementById('bookPartSel')?.value);
+    const b = window.db?.books?.[idx];
+    if (!b) return null;
+    if (!b.script_file) b.script_file = b.file.replace(/^books\//, 'scripts/script_');
+    return b;
+  };
+
+  window.updateScriptPanelUI = () => {
+    const b = window.getScriptMeta();
+    const info = document.getElementById('scriptStatusInfo');
+    const bBook = document.getElementById('btnViewBook');
+    const bScr = document.getElementById('btnViewScript');
+    if (bBook) bBook.style.outline = window._storyViewMode === 'book' ? '2px solid #ef6c00' : 'none';
+    if (bScr) bScr.style.outline = window._storyViewMode === 'script' ? '2px solid #ef6c00' : 'none';
+    if (!info || !b) return;
+    const bookLen = (window._cachedBookText || '').length;
+    const scrLen = (window._cachedScriptText || '').length;
+    const done = b.script_done_blocks || 0, tot = b.script_total_blocks || 0;
+    info.textContent = scrLen > 0
+      ? `Сценарий: ${scrLen} симв. (книга: ${bookLen} симв.)${tot ? ` | Блоков: ${done}/${tot}` : ''}`
+      : `Сценарий пока не создан (в книге: ${bookLen} симв.)`;
+  };
+
+  window.loadLinkedScript = async () => {
+    const b = window.getScriptMeta();
+    window._scriptSha = '';
+    window._cachedScriptText = '';
+    if (!b) return;
+    try {
+      const m = await window.fetchMeta(b.script_file);
+      window._scriptSha = m.sha;
+      window._cachedScriptText = decodeURIComponent(escape(atob(m.content.replace(/\n/g, ''))));
+    } catch (e) { window._cachedScriptText = ''; }
+    window.updateScriptPanelUI();
+  };
+
+  const origLoadPart = window.loadBookPart;
+  window.loadBookPart = async (...args) => {
+    if (origLoadPart) await origLoadPart(...args);
+    window._cachedBookText = document.getElementById('fullStory')?.value || '';
+    window._storyViewMode = 'book';
+    await window.loadLinkedScript();
+  };
+
+  window.switchStorySource = (mode) => {
+    const ta = document.getElementById('fullStory');
+    if (!ta) return;
+    if (window._storyViewMode === 'book') window._cachedBookText = ta.value;
+    else window._cachedScriptText = ta.value;
+    window._storyViewMode = mode;
+    ta.value = mode === 'script' ? window._cachedScriptText : window._cachedBookText;
+    if (mode === 'script' && !window._cachedScriptText) {
+      setStatus('Сценарий ещё не создан — нажмите «Переработать часть в 100% сценарий»', true);
+    }
+    if (window.buildToc) window.buildToc();
+    window.updateScriptPanelUI();
+  };
+
+  window.saveCurrentScript = async () => {
+    const b = window.getScriptMeta();
+    const ta = document.getElementById('fullStory');
+    if (!b || !ta) return;
+    if (window._storyViewMode === 'script') window._cachedScriptText = ta.value;
+    if (!window._cachedScriptText.trim()) return alert('Текст сценария пуст');
+    setStatus('Сохранение сценария в сейф...', false);
+    const content = btoa(unescape(encodeURIComponent(window._cachedScriptText)));
+    const body = { message: 'script', content };
+    if (window._scriptSha) body.sha = window._scriptSha;
+    const r = await (await fetch(window.DATA_BASE + b.script_file, {
+      method: 'PUT', headers: getHeaders(), body: JSON.stringify(body)
+    })).json();
+    if (r.content) {
+      window._scriptSha = r.content.sha;
+      await window.saveDB();
+      window.updateScriptPanelUI();
+      setStatus('Сценарий сохранён в сейф!', false);
+    } else setStatus('Ошибка сохранения: ' + (r.message || ''), true);
+  };
+})();
+(() => {
+  window.resetCurrentScript = async () => {
+    const b = window.getScriptMeta?.();
+    if (!b || !confirm('Сбросить прогресс конвертации сценария для этой части на начало?')) return;
+    b.script_done_blocks = 0;
+    b.script_total_blocks = 0;
+    window._cachedScriptText = '';
+    if (window._storyViewMode === 'script') document.getElementById('fullStory').value = '';
+    await window.saveDB();
+    window.updateScriptPanelUI?.();
+    setStatus('Прогресс сценария сброшен', false);
+  };
+
+  const splitByParas = (text, maxLen = 7000) => {
+    const paras = text.split('\n');
+    const chunks = [];
+    let cur = '';
+    for (const p of paras) {
+      if (cur.length + p.length + 1 > maxLen && cur.trim().length > 0) {
+        chunks.push(cur);
+        cur = p;
+      } else {
+        cur += (cur ? '\n' : '') + p;
+      }
+    }
+    if (cur.trim().length > 0) chunks.push(cur);
+    return chunks;
+  };
+
+  window.convertPartToScript = async () => {
+    if (window._aiBusy) return;
+    const b = window.getScriptMeta?.();
+    if (!b) return alert('Сначала выберите часть книги');
+    if (window._storyViewMode === 'book') {
+      window._cachedBookText = document.getElementById('fullStory')?.value || '';
+    }
+    const bookText = window._cachedBookText;
+    if (!bookText.trim()) return alert('Текст книги пуст');
+
+    const chunks = splitByParas(bookText, 7000);
+    b.script_total_blocks = chunks.length;
+    if ((b.script_done_blocks || 0) >= chunks.length) {
+      if (!confirm('Эта часть уже полностью переработана. Начать заново с 1-го блока?')) return;
+      b.script_done_blocks = 0;
+      window._cachedScriptText = '';
+    }
+
+    if (window.setBusyState) window.setBusyState(true);
+    window._storyViewMode = 'script';
+    window.updateScriptPanelUI?.();
+
+    try {
+      const partIdx = Number(document.getElementById('bookPartSel')?.value || 0);
+      const chrono = partIdx === 0
+        ? 'ВЛАДИВОСТОК, 2011 (Пролог) / ВЛАДИВОСТОК, 2008 (Глава 1)'
+        : 'Продолжение хронологии из предыдущей части';
+
+      for (let i = (b.script_done_blocks || 0); i < chunks.length; i++) {
+        if (window._stopRequested) break;
+        setStatus(`Сценарий (${b.title}): блок ${i + 1} из ${chunks.length}...`, false);
+        const prevTail = window._cachedScriptText ? window._cachedScriptText.slice(-500) : '';
+
+        const prompt = [
+          'Ты — редактор киносценариев. Переведи текст книги в формат киносценария.',
+          'ЖЕЛЕЗНЫЕ ПРАВИЛА:',
+          '1. 100% ДОСЛОВНОСТЬ: Запрещено сокращать, пересказывать или «причёсывать» авторский стиль! Сохрани ВСЕ 100% авторских слов, описаний и реплик. Исправляй ТОЛЬКО опечатки.',
+          '2. ТИТРЫ МЕСТА И ДАТЫ: В начале каждой новой сцены или главы ставь шапку в ВЕРХНЕМ РЕГИСТРЕ с местом и датой (например: ИНТ. КАФЕ «ЛАТТЕ» – ВЕЧЕР. ВЛАДИВОСТОК, 2011. или НАТ. УЛИЦА – ДЕНЬ. ВЛАДИВОСТОК, 2008.). Для Пролога — ВЛАДИВОСТОК, 2011, для Главы 1 — ВЛАДИВОСТОК, 2008, далее — везде, где дата и место ясны по смыслу или указаны в тексте.',
+          '3. ДИАЛОГИ: Выноси прямую речь с новой строки с подписью говорящего в ВЕРХНЕМ РЕГИСТРЕ (АЛЕКСЕЙ:\n— Текст...).',
+          '4. ЗАКАДРОВЫЙ ГОЛОС (З/К): Внутренние размышления и мысленные реплики оформляй с пометкой (З/К) (НИКОЛАЙ (З/К):\nТекст мыслей...).',
+          '5. Весь остальной авторский текст оставляй нетронутыми ремарками между репликами. Верни ТОЛЬКО готовый текст сценария без комментариев.',
+          prevTail ? `\nКОНЕЦ ПРОШЛОГО БЛОКА (для стыковки, не повторяй):\n${prevTail}` : '',
+          `\nХРОНОЛОГИЯ: ${chrono}`,
+          `\nТЕКСТ КНИГИ (БЛОК ${i + 1}/${chunks.length}):\n${chunks[i]}`
+        ].filter(Boolean).join('\n');
+
+        const converted = (await window.callAI([{ role: 'user', content: prompt }], true)).trim();
+        window._cachedScriptText = window._cachedScriptText
+          ? window._cachedScriptText + '\n\n' + converted
+          : converted;
+
+        document.getElementById('fullStory').value = window._cachedScriptText;
+        b.script_done_blocks = i + 1;
+        window.updateScriptPanelUI?.();
+        await window.saveCurrentScript();
+      }
+
+      if (!window._stopRequested) {
+        if (window.buildToc) window.buildToc();
+        setStatus(`Готово! Часть «${b.title}» на 100% переведена в сценарий!`, false);
+      }
+    } catch (e) {
+      if (!window._stopRequested) setStatus('Ошибка конвертации: ' + e.message, true);
+    } finally {
+      if (window.setBusyState) window.setBusyState(false);
+    }
+  };
+
+  setTimeout(() => {
+    window._cachedBookText = document.getElementById('fullStory')?.value || '';
+    window.loadLinkedScript?.();
+  }, 1200);
+})();
