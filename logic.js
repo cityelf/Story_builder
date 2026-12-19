@@ -5410,3 +5410,35 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     if (prevBuildManual) await prevBuildManual();
   };
 })();
+
+(() => {
+  const findBestRefPhoto = (ch) => {
+    const photos = ch?.photos || [];
+    if (!photos.length) return '';
+    const solo = photos.find(p => p.file && !String(p.file).startsWith('groups/'));
+    return (solo || photos[photos.length - 1])?.file || '';
+  };
+
+  const prevHeroChunk = window.buildHeroChunk;
+  window.buildHeroChunk = () => {
+    const res = prevHeroChunk ? prevHeroChunk() : null;
+    if (res && !res.file) {
+      const ch = (window.db?.characters || []).find(c => c.name === res.name);
+      const best = findBestRefPhoto(ch);
+      if (best) res.file = best;
+    }
+    return res;
+  };
+
+  const prevBuildManual = window.buildManualPrompt;
+  window.buildManualPrompt = async () => {
+    (window.sceneCast || []).forEach(item => {
+      if (!item.file) {
+        const ch = (window.db?.characters || []).find(c => c.name === item.name);
+        const best = findBestRefPhoto(ch);
+        if (best) item.file = best;
+      }
+    });
+    if (prevBuildManual) await prevBuildManual();
+  };
+})();
