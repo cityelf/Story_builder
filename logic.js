@@ -5094,3 +5094,75 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     else ed.appendChild(btn);
   };
 })();
+
+(() => {
+  const prevCall = window.callAI;
+  window.callAI = async (msgs, textOnly = false) => {
+    const c = msgs?.[0]?.content;
+    if (Array.isArray(c) && c[0]?.text && (c[0].text.includes('Analyze ALL people') || c[0].text.includes('Artistic cinema character'))) {
+      c[0].text += [
+        '\nULTRA-DETAILED PORTRAIT & MOLE MAPPING DIRECTIVE:',
+        '1. Describe every micro-detail of face & body: exact eyebrow shape, arch, thickness and color; eyelash density; iris shade and eye shape; nose bridge/tip; lip fullness/contour; cheekbone and jawline geometry.',
+        '2. Map EVERY visible mole, beauty mark, freckle, birthmark, or scar with exact anatomical coordinates (left/right side, neck, collarbone, shoulder, chest, back, arm, cheek, chin).',
+        '3. APPEND-ONLY & CROSS-SYNC: Preserve 100% of existing abs_traits from DB (NEVER erase or shorten recorded moles/features) and weave any missing permanent features from abs_traits into body_prompt, nude_prompt, and full_prompt.'
+      ].join('\n');
+    }
+    return await prevCall(msgs, textOnly);
+  };
+
+  window.syncHeroTraitsAndVariants = async (cid) => {
+    const c = (window.db?.characters || []).find(x => x.id == cid);
+    if (!c) return;
+    if (window.setBusyState) window.setBusyState(true);
+    setStatus(`Синхронизация «${c.name}»: свожу все образы и глобальный абсолютный промт...`, false);
+
+    try {
+      const variantsSummary = (c.photos || []).map((p, idx) => ({
+        index: idx,
+        age: p.age,
+        body_prompt: p.body_prompt || '',
+        nude_prompt: p.nude_prompt || '',
+        full_prompt: p.full_prompt || ''
+      }));
+
+      const prompt = [
+        `You are a master character continuity architect for "${c.name}".`,
+        'TASK: Perform a two-way lossless synchronization between the character\'s global immutable profile (abs_prompt) and all individual photo variants.',
+        'STEP 1 (Variants -> Global abs_prompt): Merge EVERY permanent anatomical detail from the existing abs_prompt, book_prompt, and all individual photo variants into ONE exhaustive, richly detailed master abs_prompt (1400-2000 chars) covering exact eyebrow shape, eyes, nose, lips, jawline, hair texture, height/weight proportions, and EVERY single mole, freckle, and scar with exact left/right coordinates. Never drop any existing detail.',
+        'STEP 2 (Global abs_prompt -> Every Variant): For each individual photo variant below, enrich its non-empty fields (body_prompt, nude_prompt, full_prompt) by weaving in any missing permanent facial details (eyebrows, features) and moles/scars from the master abs_prompt, while preserving that variant\'s specific age, hairstyle, pregnancy/physique state, and outfit.',
+        `CURRENT MASTER abs_prompt:\n${c.abs_prompt || c.base || 'None'}`,
+        `BOOK CANON (for reference):\n${c.book_prompt || 'None'}`,
+        `INDIVIDUAL PHOTO VARIANTS:\n${JSON.stringify(variantsSummary)}`,
+        'Output ONLY a raw JSON object starting with { and ending with }:',
+        '{"abs_prompt":"Complete master profile","variants":[{"index":0,"body_prompt":"...","nude_prompt":"...","full_prompt":"..."}]}'
+      ].join('\n\n');
+
+      const raw = await window.callAI([{ role: 'user', content: prompt }], true);
+      const data = JSON.parse(raw);
+
+      if (data.abs_prompt && data.abs_prompt.trim()) {
+        c.abs_prompt = data.abs_prompt.trim();
+        c.base = c.abs_prompt;
+      }
+      if (Array.isArray(data.variants)) {
+        data.variants.forEach(v => {
+          const target = c.photos?.[v.index];
+          if (!target) return;
+          if (target.body_prompt && v.body_prompt) target.body_prompt = v.body_prompt.trim();
+          if (target.nude_prompt && v.nude_prompt) target.nude_prompt = v.nude_prompt.trim();
+          if (target.full_prompt && v.full_prompt) target.full_prompt = v.full_prompt.trim();
+          target.desc = target.body_prompt || target.nude_prompt || target.full_prompt;
+        });
+      }
+
+      await window.saveDB();
+      const edAbs = document.getElementById('edHeroAbs');
+      if (edAbs) edAbs.value = c.abs_prompt;
+      setStatus(`Синхронизация «${c.name}» завершена! Все родинки и детали бровей вписаны в глобальный и в каждый образ.`, false);
+    } catch (e) {
+      if (!window._stopRequested) setStatus('Ошибка синхронизации: ' + e.message, true);
+    } finally {
+      if (window.setBusyState) window.setBusyState(false);
+    }
+  };
+})();
