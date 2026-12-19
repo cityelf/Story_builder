@@ -5166,3 +5166,215 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  const locSel = document.getElementById('manLoc');
+  if (locSel && !document.getElementById('quickLocUploadBox')) {
+    locSel.insertAdjacentHTML('afterend', `
+      <div id="quickLocUploadBox" style="background:#161b22;border:1px solid #1976d2;border-radius:6px;padding:8px;margin-bottom:8px;">
+        <span class="lbl" style="color:#90caf9;">Или загрузить новое фото локации прямо сюда:</span>
+        <input id="quickLocName" placeholder="Название локации (необязательно)" style="margin-bottom:6px;font-size:13px;">
+        <input type="file" id="quickLocFile" accept="image/*" style="margin-bottom:6px;font-size:13px;">
+        <button type="button" onclick="quickUploadSceneLocation()" style="margin:0;padding:8px;font-size:13px;">📷 Загрузить фото локации и выбрать</button>
+      </div>`);
+  }
+
+  window.quickUploadSceneLocation = async () => {
+    const f = document.getElementById('quickLocFile')?.files?.[0];
+    if (!f) return alert('Выберите фото локации');
+    if (window._aiBusy) return;
+    if (window.setBusyState) window.setBusyState(true);
+    setStatus('Анализ и загрузка фото локации...', false);
+    try {
+      const custom = document.getElementById('quickLocName')?.value.trim() || '';
+      const aiUrl = await window.encodeImg(f, '1024', 0.85);
+      const vaultUrl = await window.encodeImg(f, '1600', 0.92);
+      const prompt = 'Analyze this location photo for AI video/image generation with character placement. Reply ONLY raw JSON {"title":"Название на русском","prompt":"Exhaustively detailed English spatial description (1200-1600 chars): architecture, dimensions, furniture, foreground/midground/background zones, lighting, and exact spots where characters can sit or stand. ZERO people."}';
+      const raw = await window.callAI([{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: aiUrl } }] }]);
+      const info = JSON.parse(raw);
+      const title = custom || info.title || 'Локация сцены';
+      const fName = `locations/loc_${Date.now()}.jpg`;
+      const up = await (await fetch(window.DATA_BASE + fName, { method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'loc', content: vaultUrl.split(',')[1] }) })).json();
+      if (!up.content) throw new Error('Ошибка загрузки в GitHub');
+      if (!window.db.locations) window.db.locations = [];
+      window.db.locations.push({ id: Date.now(), title, file: fName, prompt: info.prompt });
+      await window.saveDB();
+      document.getElementById('quickLocFile').value = '';
+      document.getElementById('quickLocName').value = '';
+      const mLoc = document.getElementById('manLoc');
+      if (mLoc) { mLoc.value = String(window.db.locations.length - 1); if (window.buildManualPrompt) await window.buildManualPrompt(); }
+      setStatus(`Локация «${title}» загружена и выбрана!`, false);
+    } catch (e) { setStatus('Ошибка загрузки локации: ' + e.message, true); }
+    finally { if (window.setBusyState) window.setBusyState(false); }
+  };
+
+  window.updateCastStartPos = (idx, val) => {
+    if (window.sceneCast?.[idx]) window.sceneCast[idx].startPos = val;
+  };
+
+  window.renderCastList = () => {
+    const box = document.getElementById('castListBox');
+    if (!box) return;
+    if (!window.sceneCast.length) { box.innerHTML = ''; return; }
+    box.innerHTML = `<div style="margin:6px 0;font-size:13px;color:#90caf9;"><b>В кадре (${window.sceneCast.length}) — укажите старт на локации:</b></div>` +
+      window.sceneCast.map((c, i) => `
+        <div style="background:#202020;border:1px solid #383838;padding:6px 8px;border-radius:6px;margin-bottom:6px;font-size:13px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span><b>${i + 1}. ${c.label}</b></span>
+            <button type="button" class="btn-danger" onclick="removeCastItem(${i})" style="width:auto;padding:2px 8px;margin:0;font-size:12px;">✕</button>
+          </div>
+          <input value="${(c.startPos || '').replace(/"/g, '&quot;')}" oninput="updateCastStartPos(${i}, this.value)" placeholder="Где на старте (напр.: сидит за столом слева у окна)" style="margin:0;padding:6px 8px;font-size:12px;background:#141414;">
+        </div>`).join('');
+  };
+
+  const mediaBar = document.getElementById('genMediaAiBar');
+  if (mediaBar && !document.getElementById('btnGenRefMegaPrompt')) {
+    mediaBar.insertAdjacentHTML('afterbegin', `
+      <button type="button" id="btnGenRefMegaPrompt" onclick="buildRefMegaPrompt()" style="margin:0;padding:11px;font-size:14px;font-weight:bold;">🎯 Собрать РЕФЕРЕНС-ПРОМТ (10–20 тыс. симв. по фото героев и локации)</button>`);
+  }
+})();
+
+(() => {
+  window.copyMegaPart = (idx) => {
+    const txt = window._megaParts?.[idx];
+    if (!txt) return;
+    navigator.clipboard.writeText(txt);
+    const btn = document.getElementById(`btnMegaPart_${idx}`);
+    if (btn) {
+      btn.textContent = `✅ Скопировано: Блок ${idx + 1}/${window._megaParts.length} (${txt.length} симв.)`;
+      btn.style.outline = '2px solid #2e7d32';
+    }
+    setStatus(`Блок ${idx + 1} из ${window._megaParts.length} скопирован в буфер!`, false);
+  };
+
+  const splitCleanBlocks = (text, maxChunk = 4200) => {
+    const paras = text.split('\n');
+    const res = [];
+    let cur = '';
+    for (const p of paras) {
+      if (cur.length + p.length + 1 > maxChunk && cur.trim().length > 0) {
+        res.push(cur.trim());
+        cur = p;
+      } else {
+        cur += (cur ? '\n' : '') + p;
+      }
+    }
+    if (cur.trim()) res.push(cur.trim());
+    return res;
+  };
+
+  window.buildRefMegaPrompt = async () => {
+    if (window._aiBusy) return;
+    const castList = window.sceneCast?.length ? window.sceneCast : (window.buildHeroChunk() ? [window.buildHeroChunk()] : []);
+    const loc = window.db?.locations?.[document.getElementById('manLoc')?.value];
+    const locPlace = document.getElementById('manLocPlace')?.value.trim() || '';
+    const sIdx = document.getElementById('selScene')?.value || document.getElementById('selContScene')?.value || '';
+    const sceneObj = (sIdx !== '' && window.db?.timeline?.[sIdx]) ? window.db.timeline[sIdx] : null;
+    const ta = document.getElementById('fullStory');
+    const selScript = ta ? ta.value.substring(ta.selectionStart, ta.selectionEnd).trim() : '';
+    const act = document.getElementById('manAction')?.value.trim() || '';
+    const cam = document.getElementById('manCam')?.value || '';
+    const light = document.getElementById('manLight')?.value || '';
+    const anchor = window.db?.settings?.style_anchor || '';
+    const lang = document.getElementById('outLang')?.value === 'ru' ? 'Russian' : 'English';
+
+    const scriptSource = selScript || (sceneObj ? `${sceneObj.prompt || ''}\n${sceneObj.raw_text || ''}` : act);
+    if (!castList.length && !loc && !scriptSource) return alert('Выберите героев, локацию или фрагмент сценария');
+
+    if (window.setBusyState) window.setBusyState(true);
+    const clipsBox = document.getElementById('videoClipsBox');
+    if (clipsBox) clipsBox.innerHTML = '';
+    const out = document.getElementById('outPrompt');
+
+    try {
+      // ЭТАП 1: Архитектура локации, референс-привязка пространства, камера и свет (~3000-4000 симв.)
+      setStatus('Этап 1/3: Простраиваю пространство локации и привязку к фото-референсу...', false);
+      const p1 = [
+        `You are an elite AI cinema & multimodal reference prompt architect. Write in ${lang}.`,
+        'Write SECTION 1 (3000 to 4000 characters) establishing the visual style, camera optics, lighting architecture, and spatial layout of the environment.',
+        'MANDATORY RULES:',
+        '1. Explicitly instruct the image/video generator to use the attached LOCATION REFERENCE IMAGE as the exact architectural & interior anchor (preserving geometry, walls, furniture, textures, depth, and background zones).',
+        '2. Map out foreground, midground, and background zones so characters can be placed naturally into the reference space.',
+        '3. Return ONLY clean descriptive prose without markdown headers.',
+        loc ? `LOCATION (${loc.title}): ${loc.prompt}\nGeneral placement: ${locPlace}` : 'LOCATION: Describe rich realistic environment matching the scene.',
+        cam ? `CAMERA: ${cam}` : '',
+        light ? `LIGHTING: ${light}` : '',
+        anchor ? `STYLE: ${anchor}` : ''
+      ].filter(Boolean).join('\n');
+      const sec1 = (await window.callAI([{ role: 'user', content: p1 }], true)).trim();
+
+      // ЭТАП 2: Полные портреты всех героев (с каждой родинкой и бровями), биометрия и стартовая расстановка (~4500-6500 симв.)
+      setStatus('Этап 2/3: Описываю каждого героя (все родинки, рост/вес) и старт на локации...', false);
+      const heroBlocks = castList.map((item, idx) => {
+        const ch = window.db.characters.find(c => c.name === item.name);
+        const fullTraits = [ch?.abs_prompt, ch?.book_prompt, item.prompt].filter(Boolean).join(' ');
+        const bio = ch && (ch.height || ch.weight) ? `Height: ${ch.height || '?'} cm, Weight: ${ch.weight || '?'} kg` : '';
+        return `HERO #${idx + 1}: ${item.name} | RefPhoto: ${item.file || 'none'} | ${bio}\nSTART POSITION ON LOCATION: ${item.startPos || 'naturally positioned in scene'}\nFULL TRAITS & OUTFIT:\n${fullTraits}`;
+      }).join('\n\n---\n\n');
+
+      const p2 = [
+        `Write SECTION 2 in ${lang} (4500 to 6500 characters) detailing EVERY character in the frame and their exact starting blocking inside the reference location.`,
+        'MANDATORY RULES:',
+        '1. Bind each character to their attached CHARACTER REFERENCE PHOTO while reproducing 100% of their permanent traits (exact eyebrow shape, eye color, facial structure, hairstyle, EVERY mole/freckle/scar with exact coordinates, height in cm, weight in kg, and exact outfit).',
+        '2. Explicitly define relative height and body mass proportions between all characters.',
+        '3. Describe each character\'s exact STARTING POSITION, posture, gaze direction, and physical interaction with furniture/objects in the location reference image.',
+        '4. Return ONLY clean descriptive prose without markdown headers.',
+        `\nCHARACTERS & START BLOCKING:\n${heroBlocks || 'Use characters mentioned in the script.'}`
+      ].join('\n');
+      const sec2 = (await window.callAI([{ role: 'user', content: p2 }], true)).trim();
+
+      // ЭТАП 3: Пошаговая хореография сцены по сценарию + дословные реплики и З/К (~4500-6500 симв.)
+      setStatus('Этап 3/3: Вплетаю сценарий, микродвижения и дословные реплики...', false);
+      const p3 = [
+        `Write SECTION 3 in ${lang} (4500 to 6500 characters) unfolding the full dramatic action, camera movement, micro-expressions, and dialogue.`,
+        'MANDATORY RULES:',
+        '1. Preserve 100% of the script events and keep EVERY spoken line and voiceover (З/К) 100% VERBATIM with speaker clearly labeled before each line.',
+        '2. Describe continuous spatial movement from the starting positions established in Section 2, subtle body language, breathing, lip-sync, gaze shifts, and atmospheric sound/light cues.',
+        '3. Return ONLY clean descriptive prose without markdown headers.',
+        `\nSCRIPT / ACTION SOURCE:\n${scriptSource || 'Characters hold their starting positions with natural breathing, subtle gaze shifts, and atmospheric tension.'}`
+      ].join('\n');
+      const sec3 = (await window.callAI([{ role: 'user', content: p3 }], true)).trim();
+
+      let fullMega = [sec1, sec2, sec3].filter(Boolean).join('\n\n');
+
+      // Авто-добор до минимума 10 000 символов (и жёсткий потолок 20 000 символов)
+      if (fullMega.length < 10200 && !window._stopRequested) {
+        setStatus(`Добрано ${fullMega.length} симв. — углубляю детализацию до 11 000+ символов...`, false);
+        const need = 11500 - fullMega.length;
+        const p4 = [
+          `Write an additional seamless atmospheric & micro-detail continuation paragraph in ${lang} (around ${need} characters) expanding on sensory textures, skin/fabric light interaction, subtle facial micro-expressions, and spatial depth consistency with the reference photos. Return ONLY clean prose.`,
+          `\nCONTEXT TAIL:\n${fullMega.slice(-1500)}`
+        ].join('\n');
+        const extra = (await window.callAI([{ role: 'user', content: p4 }], true)).trim();
+        fullMega += '\n\n' + extra;
+      }
+
+      if (fullMega.length > 19800) {
+        fullMega = fullMega.slice(0, 19800).replace(/[^.!?]+$/, '').trim();
+      }
+
+      out.value = fullMega;
+      window._megaParts = splitCleanBlocks(fullMega, 4200);
+
+      if (clipsBox) {
+        clipsBox.innerHTML = `
+          <div class="card" style="border-color:#2e7d32;padding:8px;margin-bottom:8px;">
+            <div style="font-size:13px;color:#a5d6a7;margin-bottom:6px;">🎯 <b>Референс-промт готов: ${fullMega.length} символов</b> (разбит на ${window._megaParts.length} безопасных блока для копирования без обрезки):</div>
+            <button type="button" onclick="copyText('outPrompt')" class="green" style="margin:0 0 8px 0;padding:9px;font-size:13px;">📋 Скопировать ВЕСЬ промт целиком (${fullMega.length} симв.)</button>
+            ${window._megaParts.map((part, idx) => `
+              <div style="background:#161616;border:1px solid #333;border-radius:6px;padding:6px;margin-bottom:6px;">
+                <div style="font-size:11px;color:#90caf9;margin-bottom:4px;">Блок ${idx + 1} из ${window._megaParts.length} (${part.length} симв.):</div>
+                <textarea rows="3" readonly style="font-size:11px;margin-bottom:4px;background:#101010;">${part}</textarea>
+                <button type="button" id="btnMegaPart_${idx}" onclick="copyMegaPart(${idx})" style="margin:0;padding:7px;font-size:12px;">📋 Копировать Блок ${idx + 1}/${window._megaParts.length}</button>
+              </div>`).join('')}
+          </div>`;
+      }
+
+      setStatus(`Готово! Референс-промт: ${fullMega.length} символов (${window._megaParts.length} блока)`, false);
+    } catch (e) {
+      if (!window._stopRequested) setStatus('Ошибка сборки референс-промта: ' + e.message, true);
+    } finally {
+      if (window.setBusyState) window.setBusyState(false);
+    }
+  };
+})();
