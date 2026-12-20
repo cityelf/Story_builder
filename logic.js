@@ -5482,3 +5482,91 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     setStatus('Все старые части книги очищены! Можно заливать 9 новых.', false);
   };
 })();
+
+(() => {
+  const bar = document.getElementById('bookManageBar');
+  if (!bar || document.getElementById('btnCompareBooks')) return;
+
+  bar.insertAdjacentHTML('afterend', `
+    <div style="margin-bottom:8px;">
+      <button type="button" id="btnCompareBooks" onclick="compareBooksWithBackup()" style="margin:0;padding:8px;font-size:12px;">⚖️ Сверить новые части со старыми (проверка потерь)</button>
+      <div id="bookDiffReport" style="display:none;background:#161b22;border:1px solid #1976d2;border-radius:6px;padding:8px;margin-top:6px;font-size:12px;line-height:1.4;white-space:pre-wrap;"></div>
+    </div>`);
+
+  window.clearAllBookParts = async () => {
+    if (!window.db?.books?.length) return alert('Список частей уже пуст');
+    if (!confirm(`Перенести текущие ${window.db.books.length} части в архив для сверки и очистить список под 9 новых?`)) return;
+    window.db._prevBooksBackup = JSON.parse(JSON.stringify(window.db.books));
+    window.db.books = [];
+    if (window.db.settings?.cont) window.db.settings.cont = { part: 0, pos: 0, num: 1, tail: '' };
+    document.getElementById('fullStory').value = '';
+    window._cachedBookText = '';
+    window._cachedScriptText = '';
+    await window.saveDB();
+    if (window.renderBooksAndScenes) window.renderBooksAndScenes();
+    if (window.buildToc) window.buildToc();
+    setStatus('Старые части сохранены в архив для сверки! Заливайте 9 новых кусков.', false);
+  };
+
+  const loadAllText = async (list) => {
+    let full = '';
+    for (let i = 0; i < list.length; i++) {
+      setStatus(`Чтение для сверки (${i + 1}/${list.length}): ${list[i].title}...`, false);
+      const m = await window.fetchMeta(list[i].file);
+      full += '\n' + decodeURIComponent(escape(atob(m.content.replace(/\n/g, ''))));
+    }
+    return full;
+  };
+
+  window.compareBooksWithBackup = async () => {
+    const oldList = window.db?._prevBooksBackup || [];
+    const newList = window.db?.books || [];
+    const rep = document.getElementById('bookDiffReport');
+    if (!oldList.length) return alert('Архив старых частей пуст (он создаётся при нажатии «Очистить все части»).');
+    if (!newList.length) return alert('Сначала залейте новые части книги!');
+
+    try {
+      const oldTxt = await loadAllText(oldList);
+      const newTxt = await loadAllText(newList);
+
+      const clean = (s) => s.replace(/\s+/g, ' ').trim();
+      const oldLen = clean(oldTxt).length;
+      const newLen = clean(newTxt).length;
+      const diff = newLen - oldLen;
+
+      const getChapters = (s) => (s.match(/(?:^|\n)\s*(?:Пролог|Эпилог|Глава\s+[а-яё0-9-]+[^\n]{0,45}|Часть\s+[а-яё0-9-]+[^\n]{0,45})/gi) || [])
+        .map(x => x.trim()).filter(x => !/\.{3,}|\d+$/.test(x));
+
+      const oldCh = getChapters(oldTxt);
+      const newLow = newTxt.toLowerCase();
+      const missingCh = oldCh.filter(ch => !newLow.includes(ch.toLowerCase().slice(0, 22)));
+
+      const wordsOf = (s) => {
+        const m = s.toLowerCase().match(/[а-яё]{9,}/g) || [];
+        const freq = {};
+        m.forEach(w => freq[w] = (freq[w] || 0) + 1);
+        return freq;
+      };
+      const oldW = wordsOf(oldTxt);
+      const newW = wordsOf(newTxt);
+      const lostWords = Object.keys(oldW).filter(w => oldW[w] >= 2 && !newW[w]).slice(0, 25);
+
+      const lines = [
+        `📊 СВЕРКА ЗАВЕРШЕНА (${oldList.length} стар. → ${newList.length} нов. частей):`,
+        `• Объём текста: было ${oldLen.toLocaleString()} симв. → стало ${newLen.toLocaleString()} симв. (${diff >= 0 ? '+' : ''}${diff.toLocaleString()} симв.)`,
+        missingCh.length
+          ? `⚠️ Не найдены заголовки (${missingCh.length}): ${missingCh.join('; ')}`
+          : `✅ Все заголовки глав (${oldCh.length} шт.) на месте!`,
+        lostWords.length
+          ? `🔍 Исчезнувшие повторяющиеся слова (проверьте, не выпал ли кусок): ${lostWords.join(', ')}`
+          : `✅ Потерь повторяющихся фрагментов не обнаружено!`
+      ];
+
+      rep.style.display = 'block';
+      rep.textContent = lines.join('\n');
+      setStatus('Сверка старой и новой версий завершена!', false);
+    } catch (e) {
+      setStatus('Ошибка сверки: ' + e.message, true);
+    }
+  };
+})();
