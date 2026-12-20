@@ -6838,3 +6838,156 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  window.runMasterProductionScript = async () => {
+    if (window._aiBusy) return;
+    const books = window.db?.books || [];
+    if (!books.length) return alert('Сначала загрузите части книги!');
+
+    const st = window.getProdState();
+    if (st.partIdx >= books.length) {
+      if (!confirm('Вся книга уже обработана. Начать заново?')) return;
+      window.db.settings.prod_master = { partIdx: 0, blockIdx: 0, epNum: 1, epSec: 0, sceneNum: 1, lastDatePlace: 'ВЛАДИВОСТОК, 2011' };
+      window._masterScriptText = '';
+    }
+
+    if (window.setBusyState) window.setBusyState(true);
+    try {
+      if (st.partIdx === 0 && st.blockIdx === 0) {
+        window._masterScriptText = '';
+        const ta = document.getElementById('fullStory');
+        if (ta) ta.value = '';
+      } else if (!window._masterScriptText) {
+        await window.loadMasterScriptFile();
+      }
+
+      const heroNames = (window.db.characters || []).map(c => {
+        const ages = (c.photos || []).map(p => p.age + 'л').join(',');
+        return `${c.name}${ages ? '(' + ages + ')' : ''}`;
+      }).join(', ');
+      const locNames = (window.db.locations || []).map(l => l.title).join(', ');
+
+      for (let pIdx = st.partIdx; pIdx < books.length; pIdx++) {
+        if (window._stopRequested) break;
+        const b = books[pIdx];
+        const m = await window.fetchMeta(b.file);
+        let srcText = decodeURIComponent(escape(atob(m.content.replace(/\n/g, ''))));
+
+        if (pIdx === 0) {
+          const pStart = srcText.search(/(?:^|\n)\s*Пролог\s*(?:\r?\n)+\s*В\s*[«"]/i);
+          if (pStart !== -1) srcText = srcText.slice(pStart).trim();
+        }
+
+        const lines = srcText.split('\n');
+        const blocks = [];
+        let cur = '';
+        for (const l of lines) {
+          if (cur.length + l.length + 1 > 3200 && cur.trim()) { blocks.push(cur); cur = l; }
+          else cur += (cur ? '\n' : '') + l;
+        }
+        if (cur.trim()) blocks.push(cur);
+
+        for (let bIdx = (pIdx === st.partIdx ? st.blockIdx : 0); bIdx < blocks.length; bIdx++) {
+          if (window._stopRequested) break;
+          setStatus(`Мастер-сценарий: Часть ${pIdx + 1}/${books.length}, блок ${bIdx + 1}/${blocks.length}...`, false);
+
+          const prompt = [
+            'Ты — технический редактор-разметчик сценария. Переведи этот отрывок книги в сценарий СТРОГО 1-В-1 ПО ТЕКСТУ.',
+            'ЖЕЛЕЗНЫЕ ЗАПРЕТЫ:',
+            '1. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО придумывать диалоги, мысли, описания или персонажей, которых нет в этом отрывке!',
+            '2. ЗАПРЕЩЕНО менять героев местами или искажать их внешность (кто где сидит и кто что говорит — строго по тексту книги).',
+            '3. Сохрани 100% авторских слов и 100% дословных реплик (исправь только явные опечатки). Весь авторский текст оставляй как ремарки между репликами.',
+            '4. Никаких цифровых таймкодов [00:00] внутри текста!',
+            '5. Дели отрывок на рабочие минутные сцены по 60–80 секунд, разрывая ТОЛЬКО между завершёнными фразами.',
+            'ФОРМАТ КАЖДОЙ СЦЕНЫ:',
+            '===SCENE_START===',
+            'SEC: число (60-80)',
+            'DATE_PLACE: ГОРОД, ГОД — МЕСТО (Пролог: ВЛАДИВОСТОК, 2011; Глава 1: ВЛАДИВОСТОК, 2008; далее по сюжету: ' + st.lastDatePlace + ')',
+            'ADULT_18: НЕТ (или ДА: причина — нагота/интим/жёсткое насилие)',
+            'REFS_HEROES: точные герои этого отрывка, их возраст и вариант референса из базы (без одежды + наряд / нагота / родная одежда / канон)',
+            'REFS_LOC: подходящая локация из базы',
+            'BODY:',
+            'Дословный текст отрывка с вынесенными говорящими (АЛЕКСЕЙ:, НИКОЛАЙ:, НИКОЛАЙ (З/К):) без отсебятины.',
+            '===SCENE_END===',
+            'Герои в базе: ' + heroNames,
+            'Локации в базе: ' + locNames,
+            'Начинай сразу с ===SCENE_START===.',
+            '\nОТРЫВОК КНИГИ:\n' + blocks[bIdx]
+          ].join('\n');
+
+          const raw = await window.callAI([{ role: 'user', content: prompt }], true);
+          const parts = raw.split('===SCENE_START===').map(x => x.split('===SCENE_END===')[0].trim()).filter(Boolean);
+          if (!parts.length) throw new Error('Модель не вернула разметку сцен');
+
+          let chunkOut = '';
+          for (const block of parts) {
+            const secM = block.match(/SEC:\s*(\d+)/i);
+            const dateM = block.match(/DATE_PLACE:\s*(.+)/i);
+            const adultM = block.match(/ADULT_18:\s*(.+)/i);
+            const heroesM = block.match(/REFS_HEROES:\s*([\s\S]*?)(?=\nREFS_LOC:)/i);
+            const locM = block.match(/REFS_LOC:\s*([\s\S]*?)(?=\nBODY:)/i);
+            const bodyM = block.match(/BODY:\s*([\s\S]*)$/i);
+
+            const dur = secM ? Math.max(45, Math.min(95, Number(secM[1]))) : 70;
+            const datePlace = dateM ? dateM[1].trim() : st.lastDatePlace;
+            if (datePlace) st.lastDatePlace = datePlace.split('—')[0].trim();
+
+            const adultVal = adultM ? adultM[1].trim() : 'НЕТ';
+            const is18 = /^да/i.test(adultVal);
+            const tag18 = is18 ? ` [🔞 18+ — ВЗРОСЛЫЙ АГЕНТ (${adultVal.replace(/^да[:\s-]*/i, '') || 'контент 18+'})]` : '';
+            const cleanBody = (bodyM ? bodyM[1] : block)
+              .replace(/\[?\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:[-–—]\s*\d{1,2}:\d{2}(?::\d{2})?)?\]?\s*/g, '')
+              .trim();
+
+            if (st.epSec === 0) {
+              chunkOut += `\n========================================\n=== СЕРИЯ ${st.epNum} (ЦЕЛЕВОЙ ХРОНОМЕТРАЖ: ~50 МИН) ===\n========================================\n`;
+            }
+
+            chunkOut += [
+              `\n--- СЦЕНА ${st.epNum}.${st.sceneNum} [${dur} сек]${tag18} ---`,
+              `📍 ДАТА И МЕСТО: ${datePlace}`,
+              `🎭 ГЕРОИ (РЕФЕРЕНС): ${heroesM ? heroesM[1].trim() : ''}`,
+              `🏛️ ЛОКАЦИЯ (РЕФЕРЕНС): ${locM ? locM[1].trim() : ''}`,
+              '',
+              cleanBody,
+              ''
+            ].join('\n');
+
+            st.epSec += dur;
+            st.sceneNum += 1;
+            if (st.epSec >= 3000) {
+              chunkOut += `\n=== КОНЕЦ СЕРИИ ${st.epNum} (Итого: ${Math.round(st.epSec / 60)} мин) ===\n`;
+              st.epNum += 1;
+              st.epSec = 0;
+              st.sceneNum = 1;
+            }
+          }
+
+          window._masterScriptText = (window._masterScriptText + '\n' + chunkOut).trim();
+          st.partIdx = pIdx;
+          st.blockIdx = bIdx + 1;
+
+          document.getElementById('fullStory').value = window._masterScriptText;
+          await window.saveMasterScriptFile();
+          await window.saveDB();
+          window.updProdUI();
+        }
+        if (!window._stopRequested) {
+          st.partIdx = pIdx + 1;
+          st.blockIdx = 0;
+          await window.saveDB();
+          window.updProdUI();
+        }
+      }
+
+      if (!window._stopRequested) {
+        setStatus(`Готово! Весь мастер-сценарий собран (${st.epNum} серий)!`, false);
+      }
+    } catch (e) {
+      if (!window._stopRequested) setStatus('Ошибка сборки мастер-сценария: ' + e.message, true);
+    } finally {
+      if (window.setBusyState) window.setBusyState(false);
+    }
+  };
+})();
