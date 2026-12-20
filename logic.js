@@ -7271,3 +7271,27 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  const origCallAI = window.callAI;
+  window.callAI = async (messages, textOnly = false) => {
+    const res = await origCallAI(messages, textOnly);
+    const promptTxt = String(messages?.[0]?.content || '');
+    if (textOnly && promptTxt.includes('===SCENE_START===') && !String(res || '').includes('===SCENE_START===')) {
+      const m = promptTxt.match(/ОСНОВНОЙ ОТРЫВОК ДЛЯ РАЗМЕТКИ:\n([\s\S]*?)(?:\nКОНТЕКСТ ПОСЛЕ|$)/);
+      const rawFragment = (m ? m[1] : '').trim();
+      return [
+        '===SCENE_START===',
+        'SEC: 75',
+        'DATE_PLACE: ПО КОНТЕКСТУ СЦЕНЫ',
+        'ADULT_18: ДА: Цензура базовой модели (передать взрослому агенту)',
+        'REFS_HEROES: По тексту фрагмента (проверить по базе)',
+        'REFS_LOC: По тексту фрагмента',
+        'BODY:',
+        rawFragment,
+        '===SCENE_END==='
+      ].join('\n');
+    }
+    return res;
+  };
+})();
