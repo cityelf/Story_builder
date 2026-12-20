@@ -7295,3 +7295,66 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     return res;
   };
 })();
+
+(() => {
+  const btn = document.querySelector('button[onclick*="saveLocation"]');
+  if (!btn) return;
+
+  window.saveLocation = async () => {
+    const title = document.getElementById('locTitle')?.value.trim();
+    const prompt = document.getElementById('locPrompt')?.value.trim();
+    const fileInput = document.getElementById('locFile');
+    const file = fileInput?.files?.[0];
+
+    if (!title) return alert('Введите название локации!');
+    if (!prompt && !file) return alert('Введите описание локации или выберите фото!');
+
+    if (window.setBusyState) window.setBusyState(true);
+    try {
+      let imgPath = '';
+      if (file) {
+        setStatus('Загрузка фото локации...', false);
+        const b64 = await new Promise((res, rej) => {
+          const r = new FileReader();
+          r.onload = () => res(r.result.split(',')[1]);
+          r.onerror = rej;
+          r.readAsDataURL(file);
+        });
+        imgPath = `locations/loc_${Date.now()}.jpg`;
+        await fetch(window.DATA_BASE + imgPath, {
+          method: 'PUT',
+          headers: getHeaders(),
+          body: JSON.stringify({ message: 'add_loc', content: b64 })
+        });
+      }
+
+      if (!window.db.locations) window.db.locations = [];
+      const existIdx = window.db.locations.findIndex(l => l.title.toLowerCase() === title.toLowerCase());
+      const entry = {
+        id: 'loc_' + Date.now(),
+        title,
+        prompt: prompt || title,
+        image: imgPath
+      };
+
+      if (existIdx !== -1) {
+        if (!imgPath) entry.image = window.db.locations[existIdx].image || '';
+        window.db.locations[existIdx] = entry;
+      } else {
+        window.db.locations.push(entry);
+      }
+
+      await window.saveDB();
+      if (window.renderLocations) window.renderLocations();
+      if (window.updLocSelect) window.updLocSelect();
+      document.getElementById('locTitle').value = '';
+      document.getElementById('locPrompt').value = '';
+      if (fileInput) fileInput.value = '';
+      setStatus(`Локация «${title}» сохранена в базу!`, false);
+    } catch (e) {
+      setStatus('Ошибка сохранения локации: ' + e.message, true);
+    } finally {
+      if (window.setBusyState) window.setBusyState(false);
+    }
+  };
+})();
