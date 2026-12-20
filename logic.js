@@ -6641,3 +6641,35 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  window.stripBookPreambles = (txt) => {
+    let s = String(txt || '');
+    const afterAuthor = s.search(/От автора:[\s\S]*?(?=\n\s*Пролог\s*(?:\n|$))/i);
+    if (afterAuthor !== -1) {
+      const pIdx = s.slice(afterAuthor).search(/\n\s*Пролог\s*(?:\n|$)/i);
+      if (pIdx !== -1) return s.slice(afterAuthor + pIdx).trim();
+    }
+    const cleanProlog = s.search(/(?:^|\n)\s*Пролог\s*(?:\n|$)/i);
+    if (cleanProlog !== -1) return s.slice(cleanProlog).trim();
+    return s.trim();
+  };
+
+  const origRun = window.runMasterProductionScript;
+  if (origRun) {
+    const origFetchMeta = window.fetchMeta;
+    window.fetchMeta = async (p, base) => {
+      const res = await origFetchMeta(p, base);
+      if (window._aiBusy && res?.content && (/^(books|scripts)\//.test(p))) {
+        try {
+          const decoded = decodeURIComponent(escape(atob(res.content.replace(/\n/g, ''))));
+          if (decoded.includes('HYPERLINK') || decoded.includes('От автора:')) {
+            const cleaned = window.stripBookPreambles(decoded);
+            res.content = btoa(unescape(encodeURIComponent(cleaned)));
+          }
+        } catch (e) {}
+      }
+      return res;
+    };
+  }
+})();
