@@ -5442,3 +5442,43 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     if (prevBuildManual) await prevBuildManual();
   };
 })();
+
+(() => {
+  const partSel = document.getElementById('bookPartSel');
+  if (!partSel || document.getElementById('bookManageBar')) return;
+
+  partSel.insertAdjacentHTML('afterend', `
+    <div id="bookManageBar" style="display:flex;gap:6px;margin-bottom:8px;">
+      <button type="button" class="btn-danger" onclick="deleteSelectedBookPart()" style="flex:1;padding:7px 4px;font-size:12px;margin:0;">🗑️ Удалить эту часть</button>
+      <button type="button" class="btn-danger" onclick="clearAllBookParts()" style="flex:1;padding:7px 4px;font-size:12px;margin:0;">🧹 Очистить все части</button>
+    </div>`);
+
+  window.deleteSelectedBookPart = async () => {
+    const sel = document.getElementById('bookPartSel');
+    const idx = Number(sel?.value);
+    const b = window.db?.books?.[idx];
+    if (!b) return alert('Нет выбранной части');
+    if (!confirm(`Удалить из списка часть «${b.title}»?`)) return;
+    window.db.books.splice(idx, 1);
+    document.getElementById('fullStory').value = '';
+    window._cachedBookText = '';
+    window._cachedScriptText = '';
+    await window.saveDB();
+    if (window.initBooks) await window.initBooks();
+    setStatus(`Часть «${b.title}» удалена!`, false);
+  };
+
+  window.clearAllBookParts = async () => {
+    if (!window.db?.books?.length) return alert('Список частей уже пуст');
+    if (!confirm(`Удалить ВСЕ части книги (${window.db.books.length} шт.) из базы, чтобы залить заново?`)) return;
+    window.db.books = [];
+    if (window.db.settings?.cont) window.db.settings.cont = { part: 0, pos: 0, num: 1, tail: '' };
+    document.getElementById('fullStory').value = '';
+    window._cachedBookText = '';
+    window._cachedScriptText = '';
+    await window.saveDB();
+    if (window.renderBooksAndScenes) window.renderBooksAndScenes();
+    if (window.buildToc) window.buildToc();
+    setStatus('Все старые части книги очищены! Можно заливать 9 новых.', false);
+  };
+})();
