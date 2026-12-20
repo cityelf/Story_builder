@@ -7069,3 +7069,45 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     `);
   }
 })();
+
+(() => {
+  window.repairMasterScriptLocal = async () => {
+    if (!window._masterScriptText && window.loadMasterScriptFile) {
+      await window.loadMasterScriptFile();
+    }
+    let txt = window._masterScriptText || document.getElementById('fullStory')?.value || '';
+    if (!txt.trim()) return alert('Текст мастер-сценария пуст');
+
+    const chunks = txt.split(/(?=\n?--- СЦЕНА \d+\.\d+)/);
+    const valid = [];
+
+    for (const ch of chunks) {
+      if (!ch.includes('--- СЦЕНА ')) {
+        valid.push(ch);
+        continue;
+      }
+      const lines = ch.split('\n');
+      const bodyLines = lines.filter(l => !/^(?:--- СЦЕНА |📍|🎭|🏛️)/.test(l.trim()));
+      const bodyOnly = bodyLines.join('\n').replace(/[\s*#_-]+/g, '').trim();
+      if (bodyOnly.length >= 15) {
+        valid.push(ch.trim());
+      }
+    }
+
+    let joined = valid.join('\n\n');
+    joined = joined.replace(/([а-яёa-z0-9,–—-])\n+\n--- СЦЕНА \d+\.\d+[^\n]*---\n📍[^\n]*\n🎭[^\n]*\n🏛️[^\n]*\n+([а-яёa-z])/g, '$1 $2');
+
+    let ep = 1, sc = 1;
+    joined = joined.replace(/(=== СЕРИЯ (\d+)[^\n]*===)|(--- СЦЕНА )\d+\.\d+( \[\d+ сек\])/g, (m, epHdr, epN, scPre, scPost) => {
+      if (epHdr) { ep = Number(epN); sc = 1; return epHdr; }
+      return `${scPre}${ep}.${sc++}${scPost}`;
+    });
+
+    window._masterScriptText = joined.replace(/\n{3,}/g, '\n\n').trim();
+    const ta = document.getElementById('fullStory');
+    if (ta) ta.value = window._masterScriptText;
+    await window.saveMasterScriptFile();
+    if (window.buildToc) window.buildToc();
+    setStatus('Готово! Пустые сцены со звёздочками удалены (0 кр.)!', false);
+  };
+})();
