@@ -6991,3 +6991,44 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  const SMART_TEXT = [
+    'x-ai/grok-3-beta',
+    'x-ai/grok-3',
+    'qwen/qwen-max',
+    'qwen/qwen-2.5-72b-instruct',
+    'deepseek/deepseek-r1',
+    'deepseek/deepseek-chat'
+  ];
+
+  window.getLiveModels = async (visionOnly = false) => {
+    try {
+      const d = await (await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL21vZGVscw=='))).json();
+      const list = (d?.data || []).filter(x =>
+        !/audio|realtime|embed|tts|whisper|image|flux|midjourney|dall|mini|nano|free|exp/i.test(x.id)
+      );
+      const vRx = /grok|vl|pixtral|vision|llama-3\.2-90b/i;
+      const tRx = /grok-3|grok-4|qwen-max|qwen.*72b|deepseek-r1|deepseek-chat|mistral-large/i;
+      const filtered = list.filter(x => visionOnly ? vRx.test(x.id) : tRx.test(x.id));
+      const rank = (id) => /grok-3|grok-4/i.test(id) ? 0 : /qwen-max/i.test(id) ? 1 : /deepseek-r1/i.test(id) ? 2 : /qwen.*72b|deepseek/i.test(id) ? 3 : 4;
+      filtered.sort((a, b) => rank(a.id) - rank(b.id) || (Number(b.pricing?.prompt || 0) - Number(a.pricing?.prompt || 0)));
+      const ids = filtered.map(x => x.id);
+      return ids.length ? ids : (visionOnly ? ['x-ai/grok-2-vision-1212'] : SMART_TEXT);
+    } catch (e) {
+      return visionOnly ? ['x-ai/grok-2-vision-1212'] : SMART_TEXT;
+    }
+  };
+
+  const origCallAI = window.callAI;
+  window.callAI = async (messages, textOnly = false) => {
+    const sel = document.getElementById('aiModel');
+    const chosen = sel?.value;
+    const res = await origCallAI(messages, textOnly);
+    if (textOnly && sel && chosen) {
+      sel.value = chosen;
+      localStorage.setItem('ai_model', chosen);
+    }
+    return res;
+  };
+})();
