@@ -6439,3 +6439,35 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  window.stripAllTimecodes = (txt) => String(txt || '')
+    .replace(/\[?\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:[-–—]\s*\d{1,2}:\d{2}(?::\d{2})?)?\]?\s*/g, '')
+    .replace(/\(\s*\d+\s*(?:[-–—]\s*\d+\s*)?(?:сек|sec|s)\.?\s*\)\s*/gi, '')
+    .replace(/[ \t]{2,}/g, ' ');
+
+  const origSave = window.saveMasterScriptFile;
+  window.saveMasterScriptFile = async () => {
+    window._masterScriptText = window.stripAllTimecodes(window._masterScriptText);
+    if (origSave) await origSave();
+  };
+
+  const origView = window.openMasterScriptView;
+  window.openMasterScriptView = async (filter) => {
+    if (origView) await origView(filter);
+    const ta = document.getElementById('fullStory');
+    if (ta && ta.value) ta.value = window.stripAllTimecodes(ta.value);
+  };
+
+  setTimeout(async () => {
+    if (window.loadMasterScriptFile) {
+      await window.loadMasterScriptFile();
+      if (window._masterScriptText && /\d{1,2}:\d{2}/.test(window._masterScriptText)) {
+        await window.saveMasterScriptFile();
+        const ta = document.getElementById('fullStory');
+        if (ta && ta.value.includes('--- СЦЕНА ')) ta.value = window._masterScriptText;
+        setStatus('Старые таймкоды вычищены из сценария!', false);
+      }
+    }
+  }, 1800);
+})();
