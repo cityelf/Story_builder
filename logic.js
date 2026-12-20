@@ -7032,3 +7032,40 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     return res;
   };
 })();
+
+(() => {
+  window.repairMasterScriptLocal = async () => {
+    if (!window._masterScriptText && window.loadMasterScriptFile) {
+      await window.loadMasterScriptFile();
+    }
+    let txt = window._masterScriptText || document.getElementById('fullStory')?.value || '';
+    if (!txt.trim()) return alert('Текст мастер-сценария пуст');
+
+    // 1. Удаляем пустые сцены-заглушки со звёздочками "**"
+    txt = txt.replace(/\n--- СЦЕНА \d+\.\d+ \[\d+ сек\][^\n]*---\n📍[^\n]*\n🎭[^\n]*\n🏛️[^\n]*\n\s*\*{1,3}\s*\n/g, '\n');
+
+    // 2. Склеиваем оборванные на стыке блоков предложения, если следующая сцена начинается с продолжения фразы
+    txt = txt.replace(/([а-яёa-z0-9,–—-])\n+\n--- СЦЕНА \d+\.\d+ \[\d+ сек\][^\n]*---\n📍[^\n]*\n🎭[^\n]*\n🏛️[^\n]*\n+([а-яёa-z])/g, '$1 $2');
+
+    // 3. Перенумеровываем серии и сцены строго по порядку (1.1, 1.2, 1.3...)
+    let ep = 1, sc = 1;
+    txt = txt.replace(/(=== СЕРИЯ (\d+)[^\n]*===)|(--- СЦЕНА )\d+\.\d+( \[\d+ сек\])/g, (m, epHdr, epN, scPre, scPost) => {
+      if (epHdr) { ep = Number(epN); sc = 1; return epHdr; }
+      return `${scPre}${ep}.${sc++}${scPost}`;
+    });
+
+    window._masterScriptText = txt.replace(/\n{3,}/g, '\n\n').trim();
+    const ta = document.getElementById('fullStory');
+    if (ta) ta.value = window._masterScriptText;
+    await window.saveMasterScriptFile();
+    if (window.buildToc) window.buildToc();
+    setStatus('Мастер-сценарий очищен и перенумерован локально (0 кр.)!', false);
+  };
+
+  const panel = document.getElementById('prodMasterPanel');
+  if (panel && !document.getElementById('btnRepairLocal')) {
+    panel.insertAdjacentHTML('beforeend', `
+      <button type="button" id="btnRepairLocal" onclick="repairMasterScriptLocal()" style="margin-top:6px;padding:8px;font-size:12px;">🧹 Почистить и перенумеровать готовый текст (бесплатно)</button>
+    `);
+  }
+})();
