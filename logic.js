@@ -7358,3 +7358,97 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  const tabs = document.querySelector('.tabs');
+  if (!tabs || document.getElementById('chatTabBtn')) return;
+
+  const btn = document.createElement('div');
+  btn.id = 'chatTabBtn';
+  btn.className = 'tab';
+  btn.textContent = 'Чат';
+  btn.onclick = function() { showTab('chatPanel', this); };
+  tabs.appendChild(btn);
+
+  const panel = document.createElement('div');
+  panel.id = 'chatPanel';
+  panel.className = 'panel';
+  panel.innerHTML = `
+    <div class="card" style="padding:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span class="lbl" style="margin:0;color:#90caf9;">Прямой диалог с моделью (VseGPT):</span>
+        <button type="button" onclick="clearDirectChat()" style="width:auto;padding:4px 10px;margin:0;font-size:12px;background:#444 !important;color:#fff !important;">Очистить</button>
+      </div>
+      <div id="directChatLog" style="max-height:360px;overflow-y:auto;background:#121212;border:1px solid #333;border-radius:6px;padding:8px;margin-bottom:8px;font-size:13px;line-height:1.45;"></div>
+      <textarea id="directChatInp" rows="4" placeholder="Напишите запрос или вставьте фрагмент текста..."></textarea>
+      <button type="button" id="btnSendDirectChat" onclick="sendDirectChat()">Отправить в модель</button>
+    </div>`;
+  document.body.appendChild(panel);
+
+  window._chatHistory = [];
+
+  window.clearDirectChat = () => {
+    window._chatHistory = [];
+    const log = document.getElementById('directChatLog');
+    if (log) log.innerHTML = '<div style="color:#777;">История очищена.</div>';
+  };
+
+  window.copyChatMsg = (idx) => {
+    const msg = window._chatHistory[idx];
+    if (!msg) return;
+    navigator.clipboard.writeText(msg.content);
+    setStatus('Ответ модели скопирован в буфер!', false);
+  };
+
+  window.renderDirectChat = () => {
+    const log = document.getElementById('directChatLog');
+    if (!log) return;
+    if (!window._chatHistory.length) {
+      log.innerHTML = '<div style="color:#777;">Напишите сообщение выбранной модели...</div>';
+      return;
+    }
+    log.innerHTML = window._chatHistory.map((m, i) => {
+      const isUser = m.role === 'user';
+      const esc = m.content.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+      return `<div style="margin-bottom:10px;padding:8px;border-radius:6px;background:${isUser ? '#1b2631' : '#1e1e1e'};border:1px solid ${isUser ? '#2c3e50' : '#383838'};">
+        <div style="font-size:11px;color:${isUser ? '#90caf9' : '#a5d6a7'};margin-bottom:4px;"><b>${isUser ? 'Вы:' : 'Модель:'}</b></div>
+        <div style="word-break:break-word;">${esc}</div>
+        ${!isUser ? `<button type="button" onclick="copyChatMsg(${i})" style="margin-top:6px;padding:5px;font-size:12px;">Скопировать ответ</button>` : ''}
+      </div>`;
+    }).join('');
+    log.scrollTop = log.scrollHeight;
+  };
+
+  window.sendDirectChat = async () => {
+    const inp = document.getElementById('directChatInp');
+    const txt = inp?.value.trim();
+    if (!txt) return;
+    const key = localStorage.getItem('ai_token') || '';
+    const model = document.getElementById('aiModel')?.value.trim() || localStorage.getItem('ai_model') || 'x-ai/grok-4.6';
+    if (!key) return alert('Нет ключа VseGPT');
+
+    window._chatHistory.push({ role: 'user', content: txt });
+    inp.value = '';
+    window.renderDirectChat();
+    setStatus(`Запрос к ${model}...`, false);
+
+    try {
+      const r = await fetch(AI_URL, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, messages: window._chatHistory, temperature: 0.4 })
+      });
+      const d = await r.json();
+      if (window.checkBalance) window.checkBalance();
+      if (!d.choices) throw new Error(d.error?.message || JSON.stringify(d));
+      const reply = d.choices[0].message.content || '';
+      window._chatHistory.push({ role: 'assistant', content: reply });
+      window.renderDirectChat();
+      setStatus('Ответ получен!', false);
+    } catch (e) {
+      setStatus('Ошибка чата: ' + e.message, true);
+    }
+  };
+
+  window.renderDirectChat();
+})();
