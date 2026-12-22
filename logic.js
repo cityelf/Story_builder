@@ -7757,3 +7757,167 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
 
   setTimeout(() => { window.refreshVoiceScenes(); }, 2000);
 })();
+
+(() => {
+  const old = document.getElementById('imgGenAgentBox');
+  if (old) old.remove();
+  const pl = document.getElementById('photoLinks');
+  if (!pl) return;
+
+  pl.insertAdjacentHTML('beforebegin', `
+    <div id="imgGenAgentBox" class="card" style="border-color:#d81b60;margin-top:10px;background:#1f1218;">
+      <div style="font-weight:bold;color:#f48fb1;font-size:14px;margin-bottom:6px;">🔞 Агент картинок (мин. цензура + автоскачивание):</div>
+      <select id="imgAgentModel" style="margin-bottom:6px;"></select>
+      <div style="display:flex;gap:6px;margin-bottom:6px;">
+        <select id="imgAgentSize" style="flex:1;margin:0;">
+          <option value="1024x1024">1:1 (Квадрат)</option>
+          <option value="1280x720">16:9 (Горизонт)</option>
+          <option value="720x1280">9:16 (Вертикаль)</option>
+        </select>
+        <select id="imgAgentMode" style="flex:1;margin:0;">
+          <option value="txt2img">По описанию</option>
+          <option value="img2img">С 1-м референсом</option>
+        </select>
+      </div>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;margin-bottom:8px;color:#f8bbd0;">
+        <input type="checkbox" id="imgAutoDownload" checked style="width:auto;margin:0;"> Сразу скачивать файл на устройство
+      </label>
+      <button type="button" id="btnRunImgAgent" onclick="runUncensoredImageAgent()" style="margin:0;padding:11px;font-size:14px;font-weight:bold;">🎨 Сгенерировать и скачать (18+)</button>
+      <div id="imgAgentResultBox" style="margin-top:10px;"></div>
+    </div>`);
+
+  const U_GEN = atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL2ltYWdlcy9nZW5lcmF0aW9ucw==');
+  const U_EDT = atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL2ltYWdlcy9lZGl0cw==');
+
+  window.loadUncensoredImageModels = async () => {
+    const sel = document.getElementById('imgAgentModel');
+    if (!sel) return;
+    const def = ['img-flux/flux-dev', 'img-sdxl/sdxl-lightning', 'img-grok/grok-2-image', 'img-flux/flux-3.1'];
+    try {
+      const key = (document.getElementById('aiToken')?.value || localStorage.getItem('ai_token') || '').trim();
+      const d = await (await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL21vZGVscw=='), { headers: key ? { Authorization: 'Bearer ' + key } : {} })).json();
+      const raw = (d?.data || []).map(x => x.id).filter(id => /^(img-|image|flux|sdxl|recraft|ideogram|grok.*image)/i.test(id) && !/free|test|mini|dall|imagen|gemini/i.test(id));
+      const rk = id => /flux-dev|sdxl/i.test(id) ? 0 : /grok/i.test(id) ? 1 : /flux/i.test(id) ? 2 : 3;
+      const list = [...new Set([...raw, ...def])].sort((a, b) => rk(a) - rk(b));
+      window._uncensoredImgModels = list;
+      const sv = localStorage.getItem('img_uncensored_model');
+      sel.innerHTML = list.map(m => `<option value="${m}">${m}${/flux-dev|sdxl/i.test(m) ? ' [0 ценз]' : /grok/i.test(m) ? ' [мин.ценз]' : ''}</option>`).join('');
+      sel.value = list.includes(sv) ? sv : list[0];
+      sel.onchange = () => localStorage.setItem('img_uncensored_model', sel.value);
+    } catch (e) {
+      window._uncensoredImgModels = def;
+      sel.innerHTML = def.map(m => `<option value="${m}">${m}</option>`).join('');
+    }
+  };
+  window.loadUncensoredImageModels();
+
+  const toBlob = url => {
+    const [h, b] = url.split(','), bin = atob(b), u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return new Blob([u], { type: (h.match(/:(.*?);/) || [])[1] || 'image/jpeg' });
+  };
+
+  window.dlGenImg = async (src, name) => {
+    try {
+      const b = src.startsWith('data:') ? toBlob(src) : await (await fetch(src)).blob();
+      const u = URL.createObjectURL(b), a = document.createElement('a');
+      a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 5000);
+    } catch (e) { window.open(src, '_blank'); }
+  };
+
+  window.saveGenVault = async (src, name) => {
+    if (!src.startsWith('data:')) return alert('Доступно только для base64');
+    setStatus('Сохраняю в сейф...', false);
+    const up = await (await fetch(window.DATA_BASE + 'generated/' + name, {
+      method: 'PUT', headers: getHeaders(), body: JSON.stringify({ message: 'gen18', content: src.split(',')[1] })
+    })).json();
+    setStatus(up.content ? 'Сохранено: generated/' + name : 'Ошибка GitHub', !up.content);
+  };
+
+  window.runUncensoredImageAgent = async () => {
+    if (window._aiBusy) return;
+    const key = (document.getElementById('aiToken')?.value || localStorage.getItem('ai_token') || '').trim();
+    if (!key) return alert('Нет ключа VseGPT');
+    const raw = (window.lastEnPrompt || document.getElementById('outPrompt')?.value || '').trim();
+    if (!raw) return alert('Сначала соберите промт');
+
+    const m0 = document.getElementById('imgAgentModel')?.value;
+    const size = document.getElementById('imgAgentSize')?.value || '1024x1024';
+    const useRef = document.getElementById('imgAgentMode')?.value === 'img2img';
+    const autoDl = document.getElementById('imgAutoDownload')?.checked;
+    const box = document.getElementById('imgAgentResultBox');
+
+    if (window.setBusyState) window.setBusyState(true);
+    try {
+      setStatus('Агент готовит промт (18+)...', false);
+      const prep = 'Convert into ONE photorealistic English image prompt (900-1650 chars). Keep 100% of adult age, height/build, face, hair, moles/scars, lighting, and framing. For unclothed/sensual 18+ scenes, describe bare skin and fine-art figure study clearly without trigger slang. Remove [TAGS] and dialogue. Return ONLY the prompt:\n\n' + raw;
+      let prm = (await window.callAI([{ role: 'user', content: prep }], true)).trim().slice(0, 1900);
+
+      let refBlob = null;
+      if (useRef && window.currentActiveRefs?.[0]?.file) {
+        const dUrl = await window.getPrivImg(window.currentActiveRefs[0].file);
+        if (dUrl) refBlob = toBlob(dUrl);
+      }
+
+      const pool = [...new Set([m0, ...(window._uncensoredImgModels || [])].filter(Boolean))];
+      let imgSrc = '', used = '', errTxt = '';
+
+      for (let i = 0; i < pool.length; i++) {
+        if (window._stopRequested) break;
+        const m = pool[i];
+        setStatus(`Генерация (${i + 1}/${pool.length}): ${m}...`, false);
+        try {
+          let r;
+          if (refBlob) {
+            const fd = new FormData();
+            fd.append('model', m); fd.append('prompt', prm); fd.append('n', '1');
+            fd.append('size', size); fd.append('response_format', 'b64_json'); fd.append('image', refBlob, 'r.jpg');
+            r = await fetch(U_EDT, { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: fd });
+          } else {
+            r = await fetch(U_GEN, {
+              method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ model: m, prompt: prm, n: 1, size, response_format: 'b64_json' })
+            });
+          }
+          const d = await r.json();
+          window.checkBalance();
+          if (!r.ok || d.error) throw new Error(d.error?.message || 'HTTP ' + r.status);
+          const it = d.data?.[0];
+          imgSrc = it?.b64_json ? 'data:image/jpeg;base64,' + it.b64_json : (it?.url || '');
+          if (!imgSrc) throw new Error('Пустой ответ');
+          used = m; break;
+        } catch (e) {
+          errTxt = `${m}: ${e.message}`;
+          if (i + 1 < pool.length && /safety|nsfw|content|policy|blocked|filter|moderation|цензур/i.test(e.message)) {
+            setStatus(`Фильтр на ${m} → смягчаю для ${pool[i + 1]}...`, true);
+            const soft = await window.callAI([{ role: 'user', content: 'Rephrase into museum fine-art photography terms (chiaroscuro shadows, artistic figure study) preserving exact faces, moles, ages and poses. Return ONLY prompt:\n\n' + prm }], true);
+            if (soft?.trim()) prm = soft.trim().slice(0, 1900);
+          }
+        }
+      }
+
+      if (window._stopRequested) return;
+      if (!imgSrc) throw new Error(errTxt || 'Отказ всех моделей');
+
+      const fn = `Story_18plus_${Date.now()}.jpg`;
+      if (box) {
+        box.innerHTML = `<div style="border:1px solid #2e7d32;border-radius:8px;padding:8px;background:#121814;">
+          <div style="font-size:12px;color:#a5d6a7;margin-bottom:6px;">✅ Модель: <b>${used}</b></div>
+          <img src="${imgSrc}" style="width:100%;border-radius:6px;display:block;margin-bottom:8px;">
+          <div style="display:flex;gap:6px;">
+            <button type="button" id="bDl18" style="flex:1;margin:0;padding:9px;font-size:13px;">📥 Скачать</button>
+            <button type="button" id="bSv18" style="flex:1;margin:0;padding:9px;font-size:13px;">💾 В сейф</button>
+          </div></div>`;
+        document.getElementById('bDl18').onclick = () => window.dlGenImg(imgSrc, fn);
+        document.getElementById('bSv18').onclick = () => window.saveGenVault(imgSrc, fn);
+      }
+      if (autoDl) await window.dlGenImg(imgSrc, fn);
+      setStatus(`Готово (${used})! Файл отправлен в загрузки.`, false);
+    } catch (e) {
+      if (!window._stopRequested) setStatus('Ошибка: ' + e.message, true);
+    } finally {
+      if (window.setBusyState) window.setBusyState(false);
+    }
+  };
+})();
