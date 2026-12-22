@@ -7452,3 +7452,109 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
 
   window.renderDirectChat();
 })();
+
+(() => {
+  const inp = document.getElementById('directChatInp');
+  if (!inp || document.getElementById('directChatFiles')) return;
+
+  inp.insertAdjacentHTML('beforebegin', `
+    <div style="margin-bottom:6px;">
+      <input type="file" id="directChatFiles" accept="image/*,.txt,.docx,.json" multiple style="margin-bottom:4px;font-size:12px;padding:6px;">
+      <div style="font-size:11px;color:#ffb74d;">📎 Прикрепите фото (референсы) или файлы (.txt, .docx, .json)</div>
+    </div>`);
+
+  window.clearDirectChat = () => {
+    window._chatHistory = [];
+    const fInp = document.getElementById('directChatFiles');
+    if (fInp) fInp.value = '';
+    window.renderDirectChat();
+  };
+
+  window.copyChatMsg = (idx) => {
+    const msg = window._chatHistory[idx];
+    if (!msg) return;
+    const raw = Array.isArray(msg.content)
+      ? msg.content.filter(x => x.type === 'text').map(x => x.text).join('\n')
+      : msg.content;
+    navigator.clipboard.writeText(raw);
+    setStatus('Ответ модели скопирован в буфер!', false);
+  };
+
+  window.renderDirectChat = () => {
+    const log = document.getElementById('directChatLog');
+    if (!log) return;
+    if (!window._chatHistory.length) {
+      log.innerHTML = '<div style="color:#777;">Напишите сообщение или прикрепите фото/файлы...</div>';
+      return;
+    }
+    log.innerHTML = window._chatHistory.map((m, i) => {
+      const isUser = m.role === 'user';
+      const disp = m._display || (typeof m.content === 'string' ? m.content : '');
+      const esc = disp.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+      return `<div style="margin-bottom:10px;padding:8px;border-radius:6px;background:${isUser ? '#1b2631' : '#1e1e1e'};border:1px solid ${isUser ? '#2c3e50' : '#383838'};">
+        <div style="font-size:11px;color:${isUser ? '#90caf9' : '#a5d6a7'};margin-bottom:4px;"><b>${isUser ? 'Вы:' : 'Модель:'}</b></div>
+        <div style="word-break:break-word;">${esc}</div>
+        ${!isUser ? `<button type="button" onclick="copyChatMsg(${i})" style="margin-top:6px;padding:5px;font-size:12px;">Скопировать ответ</button>` : ''}
+      </div>`;
+    }).join('');
+    log.scrollTop = log.scrollHeight;
+  };
+
+  window.sendDirectChat = async () => {
+    const fInp = document.getElementById('directChatFiles');
+    const txt = inp.value.trim();
+    const files = Array.from(fInp?.files || []);
+    if (!txt && !files.length) return;
+
+    const key = localStorage.getItem('ai_token') || '';
+    const model = document.getElementById('aiModel')?.value.trim() || localStorage.getItem('ai_model') || 'x-ai/grok-4.6';
+    if (!key) return alert('Нет ключа VseGPT');
+
+    setStatus('Подготовка файлов и отправка...', false);
+    const contentArr = [];
+    const attachedNames = [];
+    let mergedText = txt;
+
+    for (const f of files) {
+      attachedNames.push(f.name);
+      if (f.type.startsWith('image/')) {
+        const imgUrl = window.encodeImg ? await window.encodeImg(f, '1200', 0.88) : await window.resizeImg(f);
+        contentArr.push({ type: 'image_url', image_url: { url: imgUrl } });
+      } else if (f.name.endsWith('.docx') && window.extractDocx) {
+        const docTxt = await window.extractDocx(await f.arrayBuffer());
+        mergedText += `\n\n--- ФАЙЛ ${f.name} ---\n${docTxt}`;
+      } else {
+        const rawTxt = await f.text();
+        mergedText += `\n\n--- ФАЙЛ ${f.name} ---\n${rawTxt}`;
+      }
+    }
+
+    if (mergedText.trim()) contentArr.unshift({ type: 'text', text: mergedText.trim() });
+    const payloadContent = contentArr.length === 1 && contentArr[0].type === 'text' ? contentArr[0].text : contentArr;
+    const dispLabel = (attachedNames.length ? `[Прикреплено: ${attachedNames.join(', ')}]\n` : '') + txt;
+
+    window._chatHistory.push({ role: 'user', content: payloadContent, _display: dispLabel });
+    inp.value = '';
+    if (fInp) fInp.value = '';
+    window.renderDirectChat();
+    setStatus(`Запрос к ${model}...`, false);
+
+    try {
+      const apiMsgs = window._chatHistory.map(({ role, content }) => ({ role, content }));
+      const r = await fetch(AI_URL, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, messages: apiMsgs, temperature: 0.4 })
+      });
+      const d = await r.json();
+      if (window.checkBalance) window.checkBalance();
+      if (!d.choices) throw new Error(d.error?.message || JSON.stringify(d));
+      const reply = d.choices[0].message.content || '';
+      window._chatHistory.push({ role: 'assistant', content: reply, _display: reply });
+      window.renderDirectChat();
+      setStatus('Ответ получен!', false);
+    } catch (e) {
+      setStatus('Ошибка чата: ' + e.message, true);
+    }
+  };
+})();
