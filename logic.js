@@ -7558,3 +7558,202 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  const tabs = document.querySelector('.tabs');
+  if (!tabs || document.getElementById('voice')) return;
+
+  tabs.insertAdjacentHTML('beforeend', `<div class="tab" onclick="showTab('voice', this)">Озвучка</div>`);
+
+  const cfgPanel = document.getElementById('cfg');
+  cfgPanel.insertAdjacentHTML('beforebegin', `
+    <div id="voice" class="panel">
+      <div class="card" style="border-color:#2e7d32;">
+        <span class="lbl">1. Выберите сцену из мастер-сценария:</span>
+        <select id="vSceneSel" onchange="loadVoiceScene()"></select>
+        <button type="button" onclick="refreshVoiceScenes()" style="padding:7px;font-size:12px;">🔄 Обновить список сцен</button>
+        <textarea id="vRawScene" rows="6" placeholder="Текст сцены с говорящими..."></textarea>
+        <button type="button" onclick="prepareVoiceAccentText()">✨ Расставить ударения (+) и разбить по ролям</button>
+      </div>
+      <div class="card" style="border-color:#1976d2;">
+        <span class="lbl">2. Карта голосов (сохраняется в сейф):</span>
+        <div id="vCastList"></div>
+        <div style="display:flex;gap:6px;margin-top:6px;">
+          <input id="vNewRole" placeholder="Роль (напр. АВТОР)" style="margin:0;flex:1;">
+          <select id="vNewVoice" style="margin:0;flex:1;">
+            <option value="onyx">Onyx (Глубокий мужской)</option>
+            <option value="echo">Echo (Молодой мужской)</option>
+            <option value="ash">Ash (Характерный мужской)</option>
+            <option value="nova">Nova (Звонкий женский)</option>
+            <option value="shimmer">Shimmer (Мягкий женский)</option>
+            <option value="coral">Coral (Эмоциональный женский)</option>
+            <option value="sage">Sage (Спокойный женский)</option>
+            <option value="fable">Fable (Хриплый / мистический)</option>
+          </select>
+          <button type="button" onclick="addVoiceRole()" style="width:auto;padding:0 12px;margin:0;">+</button>
+        </div>
+      </div>
+      <div class="card">
+        <span class="lbl">3. Размеченный скрипт озвучки (JSON реплик):</span>
+        <textarea id="vScriptJson" rows="6" placeholder='[{"role":"АВТОР","emotion":"calm","text":"..."}]'></textarea>
+        <button type="button" class="green" onclick="renderSceneAudio()">🎙️ Озвучить сцену через VseGPT и сохранить в сейф</button>
+        <div id="vAudioOut" style="margin-top:8px;"></div>
+      </div>
+    </div>
+  `);
+
+  window._voiceScenes = [];
+
+  window.renderVoiceCast = () => {
+    const box = document.getElementById('vCastList');
+    if (!box) return;
+    if (!window.db.voice_cast) {
+      window.db.voice_cast = {
+        'АВТОР': 'onyx',
+        'НИКОЛАЙ': 'echo',
+        'НАТАША': 'nova',
+        'АЛЕКСЕЙ': 'ash',
+        'ДЖЕРЕМИ': 'fable',
+        'МУЖСКОЙ': 'onyx',
+        'ЖЕНСКИЙ': 'shimmer'
+      };
+    }
+    box.innerHTML = Object.entries(window.db.voice_cast).map(([role, voice]) => `
+      <div style="display:flex;justify-content:space-between;align-items:center;background:#1c1c1c;padding:5px 8px;border-radius:4px;margin-bottom:4px;font-size:13px;">
+        <span><b>${role}</b> → ${voice}</span>
+        <button type="button" class="btn-danger" onclick="delVoiceRole('${role}')" style="width:auto;padding:2px 8px;margin:0;font-size:11px;">✕</button>
+      </div>
+    `).join('');
+  };
+
+  window.addVoiceRole = async () => {
+    const r = document.getElementById('vNewRole').value.trim().toUpperCase();
+    const v = document.getElementById('vNewVoice').value;
+    if (!r) return;
+    window.db.voice_cast[r] = v;
+    document.getElementById('vNewRole').value = '';
+    window.renderVoiceCast();
+    await window.saveDB();
+  };
+
+  window.delVoiceRole = async (role) => {
+    delete window.db.voice_cast[role];
+    window.renderVoiceCast();
+    await window.saveDB();
+  };
+
+  window.refreshVoiceScenes = async () => {
+    if (!window._masterScriptText && window.loadMasterScriptFile) await window.loadMasterScriptFile();
+    const txt = window._masterScriptText || '';
+    const sel = document.getElementById('vSceneSel');
+    if (!sel) return;
+    window._voiceScenes = [];
+    sel.innerHTML = '<option value="">-- Выберите сцену --</option>';
+    const blocks = txt.split(/(?=\n--- СЦЕНА )/).filter(b => b.includes('--- СЦЕНА '));
+    blocks.forEach((b, i) => {
+      const title = (b.split('\n').find(l => l.includes('--- СЦЕНА ')) || `Сцена ${i + 1}`).replace(/---/g, '').trim();
+      window._voiceScenes.push({ title, raw: b.trim() });
+      sel.innerHTML += `<option value="${i}">${title}</option>`;
+    });
+    window.renderVoiceCast();
+  };
+
+  window.loadVoiceScene = () => {
+    const idx = document.getElementById('vSceneSel').value;
+    if (idx === '' || !window._voiceScenes[idx]) return;
+    const clean = window._voiceScenes[idx].raw.split('\n').filter(l => !/^(?:--- СЦЕНА |📍|🎭|🏛️)/.test(l.trim())).join('\n').trim();
+    document.getElementById('vRawScene').value = clean;
+  };
+
+  window.prepareVoiceAccentText = async () => {
+    const raw = document.getElementById('vRawScene').value.trim();
+    if (!raw) return alert('Сначала выберите или вставьте текст сцены');
+    if (window.setBusyState) window.setBusyState(true);
+    setStatus('ИИ расставляет ударения (+) и делит сцену по ролям...', false);
+    try {
+      const roles = Object.keys(window.db.voice_cast || {});
+      const prompt = [
+        'Разбей этот фрагмент сценария на последовательный массив реплик для озвучки.',
+        'ПРАВИЛА:',
+        '1. Весь авторский текст и ремарки отдавай роли "АВТОР". Диалоги отдавай конкретному персонажу из списка: ' + roles.join(', ') + ' (если персонаж эпизодический — используй "МУЖСКОЙ" или "ЖЕНСКИЙ").',
+        '2. Расставь символ "+" перед ударной гласной в сложных, редких словах, омографах и именах (например: Л+атте, Рохир+им, Дж+ерри, з+амок/зам+ок, ст+оит/сто+ит).',
+        '3. Сохрани 100% текста без сокращений.',
+        'Верни СТРОГО валидный JSON-массив без markdown: [{"role":"АВТОР","emotion":"спокойно","text":"..."}]',
+        '\nТЕКСТ:\n' + raw
+      ].join('\n');
+      const res = await window.callAI([{ role: 'user', content: prompt }], true);
+      const arr = JSON.parse(res.replace(/```json|```/gi, '').trim());
+      document.getElementById('vScriptJson').value = JSON.stringify(arr, null, 2);
+      setStatus(`Готово! Реплик для озвучки: ${arr.length}`, false);
+    } catch (e) { setStatus('Ошибка разметки: ' + e.message, true); }
+    finally { if (window.setBusyState) window.setBusyState(false); }
+  };
+
+  window.renderSceneAudio = async () => {
+    const key = localStorage.getItem('ai_token') || '';
+    if (!key) return alert('Нет ключа VseGPT');
+    let items = [];
+    try { items = JSON.parse(document.getElementById('vScriptJson').value); }
+    catch (e) { return alert('Неверный JSON в поле сценария'); }
+    if (!items.length) return;
+
+    if (window.setBusyState) window.setBusyState(true);
+    const outBox = document.getElementById('vAudioOut');
+    outBox.innerHTML = '';
+    const chunks = [];
+
+    try {
+      for (let i = 0; i < items.length; i++) {
+        if (window._stopRequested) break;
+        const it = items[i];
+        const voice = window.db.voice_cast?.[it.role] || 'onyx';
+        setStatus(`Озвучка реплики ${i + 1}/${items.length} (${it.role} — ${voice})...`, false);
+
+        const r = await fetch('https://vsegpt.ru', {
+          method: 'POST',
+          headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: 'tts-1-hd',
+            voice: voice,
+            input: it.text.replace(/\+/g, ''),
+            response_format: 'mp3'
+          })
+        });
+        if (!r.ok) throw new Error('Ошибка TTS HTTP ' + r.status);
+        chunks.push(await r.arrayBuffer());
+      }
+
+      if (!window._stopRequested && chunks.length) {
+        const mergedBlob = new Blob(chunks, { type: 'audio/mpeg' });
+        const url = URL.createObjectURL(mergedBlob);
+        const sIdx = document.getElementById('vSceneSel').value || 'custom';
+        const fName = `audio/scene_${sIdx}_${Date.now().toString().slice(-5)}.mp3`;
+
+        const b64 = await new Promise(res => {
+          const fr = new FileReader();
+          fr.onload = () => res(fr.result.split(',')[1]);
+          fr.readAsDataURL(mergedBlob);
+        });
+
+        setStatus('Сохранение аудиодорожки в сейф Story_data...', false);
+        await fetch(window.DATA_BASE + fName, {
+          method: 'PUT',
+          headers: getHeaders(),
+          body: JSON.stringify({ message: 'audio', content: b64 })
+        });
+
+        outBox.innerHTML = `
+          <div class="card" style="border-color:#2e7d32;">
+            <b>✅ Аудиодорожка готова и сохранена в <code>${fName}</code>!</b>
+            <audio controls src="${url}" style="width:100%;margin:8px 0;"></audio>
+            <a href="${url}" download="${fName.split('/').pop()}"><button type="button" class="green">💾 Скачать MP3 на телефон</button></a>
+          </div>
+        `;
+        setStatus('Сцена озвучена и сохранена в сейф!', false);
+      }
+    } catch (e) { setStatus('Ошибка озвучки: ' + e.message, true); }
+    finally { if (window.setBusyState) window.setBusyState(false); }
+  };
+
+  setTimeout(() => { window.refreshVoiceScenes(); }, 2000);
+})();
