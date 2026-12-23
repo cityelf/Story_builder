@@ -8479,3 +8479,42 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
   window.refreshLiveStudioLists();
 })();
 window.openStudioTab = (orig => el => { if (orig) orig(el); window.refreshLiveStudioLists?.(); })(window.openStudioTab);
+
+(() => {
+  window.refreshLiveStudioLists = async () => {
+    const iSel = document.getElementById('stImgModel'), vSel = document.getElementById('stVidModel');
+    if (!iSel || !vSel) return;
+    try {
+      const k = (document.getElementById('aiToken')?.value || localStorage.getItem('ai_token') || '').trim();
+      const d = await (await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL21vZGVscw=='), { headers: k ? { Authorization: 'Bearer ' + k } : {} })).json();
+      const all = d?.data || [];
+
+      const imgs = all.filter(x => /^(img2img-|img-)/i.test(x.id) && !/google|dall|imagen|gemini|nano|banana|free|test|mini|ultra/i.test(x.id));
+      const rkI = id => /seedream-v4\.5-edit|kontext-pro-edit|seedream-v4-edit/i.test(id) ? 0 : /seedream|flux|grok|qwen/i.test(id) ? 1 : 2;
+      imgs.sort((a, b) => rkI(a.id) - rkI(b.id));
+      const topI = imgs.slice(0, 8);
+      if (topI.length) {
+        window._stImgList = topI.map(x => x.id);
+        iSel.innerHTML = topI.map(x => {
+          const p = Number(x.pricing?.image || x.pricing?.completion || 0);
+          return `<option value="${x.id}">${x.id}${p ? ` — ~${p}р` : ''}</option>`;
+        }).join('');
+      }
+
+      const vids = all.filter(x => /(wan|seedance|hunyuan|kling|hailuo|luma|minimax.*video|video-01)/i.test(x.id) && !/sora|veo|runway|free|test|1080p/i.test(x.id));
+      const rkV = id => /wan|hunyuan/i.test(id) ? 0 : /seedance|hailuo|minimax/i.test(id) ? 1 : 2;
+      vids.sort((a, b) => rkV(a.id) - rkV(b.id));
+      const topV = vids.slice(0, 8);
+      if (topV.length) {
+        vSel.innerHTML = topV.map(x => {
+          const p = Number(x.pricing?.completion || x.pricing?.image || x.pricing?.video || 35);
+          return `<option value="${x.id}" data-price="${p}">${x.id} — ~${p}р/5с</option>`;
+        }).join('');
+        window.updStudioVidPrice?.();
+      } else {
+        vSel.innerHTML = '<option value="">-- Видео-модели в каталоге не найдены --</option>';
+      }
+    } catch (e) {}
+  };
+  window.refreshLiveStudioLists();
+})();
