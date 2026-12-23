@@ -8259,3 +8259,72 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   })(window.runStudioGen);
 })();
+
+(() => {
+  const STUDIO_IMG_MODELS = [
+    { id: 'img2img-flux/flux-3.1-fast-edit-multi', label: 'Flux 3.1 Fast Edit (реф+промт, мин.ценз) — ~4.5р' },
+    { id: 'img2img-flux/flux-3.1-edit-multi', label: 'Flux 3.1 Edit Pro (реф+промт, качество) — ~9р' },
+    { id: 'img-flux/flux-dev', label: 'Flux Dev (0 ценз) — ~3.5р' },
+    { id: 'img-sdxl/sdxl-lightning', label: 'SDXL Lightning (быстро, 0 ценз) — ~1.5р' },
+    { id: 'img-grok/grok-2-image', label: 'Grok 2 Image (мин.ценз) — ~7р' }
+  ];
+
+  const iSel = document.getElementById('stImgModel');
+  if (iSel) {
+    iSel.innerHTML = STUDIO_IMG_MODELS.map(m => `<option value="${m.id}">${m.label}</option>`).join('');
+    const sv = localStorage.getItem('st_img_model');
+    if (sv && STUDIO_IMG_MODELS.some(m => m.id === sv)) iSel.value = sv;
+    iSel.onchange = () => localStorage.setItem('st_img_model', iSel.value);
+  }
+  window.loadStudioModels = () => {};
+
+  const vidBlock = document.getElementById('stVidBlock');
+  if (vidBlock) {
+    vidBlock.innerHTML = `
+      <span class="lbl">4. Генерация ВИДЕО (динамика + выбор секунд):</span>
+      <select id="stVidModel"></select>
+      <div style="display:flex;gap:6px;margin-bottom:8px;align-items:center;">
+        <select id="stVidSec" onchange="updStudioVidPrice()" style="flex:1;margin:0;">
+          <option value="5">Длительность: 5 сек</option>
+          <option value="10">Длительность: 10 сек</option>
+        </select>
+        <span id="stVidEst" style="font-size:12px;color:#ffb74d;font-weight:bold;">~25 руб.</span>
+      </div>
+      <button type="button" onclick="runStudioGen('video')" style="font-weight:bold;">🎬 Сгенерировать ВИДЕО (динамика)</button>`;
+  }
+
+  window.updStudioVidPrice = () => {
+    const s = document.getElementById('stVidModel');
+    const sec = Number(document.getElementById('stVidSec')?.value || 5);
+    const est = document.getElementById('stVidEst');
+    const base = Number(s?.options[s.selectedIndex]?.dataset?.price || 25);
+    if (est) est.textContent = `~${Math.round(base * (sec / 5))} руб.`;
+  };
+
+  window.loadStudioVideoModels = async () => {
+    const vSel = document.getElementById('stVidModel');
+    if (!vSel) return;
+    let list = [
+      { id: 'vid-wan/wan-2.1-i2v-480p', price: 25, label: 'Wan 2.1 I2V (0 ценз) — ~25р/5с' },
+      { id: 'vid-hunyuan/hunyuan-video', price: 30, label: 'Hunyuan Video (0 ценз) — ~30р/5с' },
+      { id: 'vid-kling/kling-v1-6-standard', price: 40, label: 'Kling 1.6 Standard — ~40р/5с' }
+    ];
+    try {
+      const k = (document.getElementById('aiToken')?.value || localStorage.getItem('ai_token') || '').trim();
+      const d = await (await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL21vZGVscw=='), { headers: k ? { Authorization: 'Bearer ' + k } : {} })).json();
+      const live = (d?.data || []).filter(x => /^(vid-|video-|i2v-)/i.test(x.id) && !/sora|veo|runway|pika|free|test/i.test(x.id));
+      if (live.length) {
+        const rk = id => /wan|hunyuan/i.test(id) ? 0 : /seedance|hailuo|minimax/i.test(id) ? 1 : 2;
+        live.sort((a, b) => rk(a.id) - rk(b.id));
+        list = live.slice(0, 5).map(x => {
+          const p = Number(x.pricing?.completion || x.pricing?.image || 35);
+          return { id: x.id, price: p, label: `${x.id} — ~${p}р/5с` };
+        });
+      }
+    } catch (e) {}
+    vSel.innerHTML = list.map(m => `<option value="${m.id}" data-price="${m.price}">${m.label}</option>`).join('');
+    vSel.onchange = window.updStudioVidPrice;
+    window.updStudioVidPrice();
+  };
+  window.loadStudioVideoModels();
+})();
