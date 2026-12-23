@@ -8199,3 +8199,63 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  const ta = document.getElementById('stPrompt');
+  const chk = document.getElementById('stMergeAbs');
+  if (!ta || !chk || document.getElementById('stHeroSel')) return;
+
+  ta.value = '';
+  ta.rows = 3;
+  ta.placeholder = 'Впишите ТОЛЬКО позу, ракурс, локацию и одежду (напр.: на четвереньках спиной к камере на кровати)...';
+
+  const syncBtn = ta.nextElementSibling;
+  if (syncBtn && syncBtn.tagName === 'BUTTON') {
+    syncBtn.textContent = '🔄 Подтянуть сцену/действие из «Сборки» (без черт)';
+  }
+
+  const lbl = chk.closest('label');
+  lbl.insertAdjacentHTML('beforebegin', `
+    <span class="lbl">Герой для фоновых черт (подмешиваются по ракурсу):</span>
+    <select id="stHeroSel" style="margin-bottom:6px;"></select>
+  `);
+
+  window.updStudioHeroes = () => {
+    const sel = document.getElementById('stHeroSel');
+    if (!sel) return;
+    const chars = window.db?.characters || [];
+    const curBuildCid = document.getElementById('manChar')?.value || (window.sceneCast?.[0] ? chars.find(c => c.name === window.sceneCast[0].name)?.id : '');
+    sel.innerHTML = `<option value="">-- Без подмешивания черт из базы --</option>` +
+      chars.map(c => `<option value="${c.id}" ${c.id == curBuildCid ? 'selected' : ''}>${c.name}</option>`).join('');
+  };
+  window.updStudioHeroes();
+
+  window.syncPromptToStudio = () => {
+    window.updStudioHeroes();
+    let raw = (window.lastEnPrompt || document.getElementById('outPrompt')?.value || '').trim();
+    raw = raw.replace(/\[CHARACTER:[^\]]*\][\s\S]*?(?=\[(?:LOCATION|SCENE|GROUP)|CAMERA:|LIGHTING:|$)/gi, '')
+             .replace(/\[GROUP BIOMETRIC SCALE:[^\]]*\]/gi, '')
+             .replace(/^[\s,]+|[\s,]+$/g, '');
+    const act = document.getElementById('manAction')?.value.trim() || '';
+    document.getElementById('stPrompt').value = raw || act;
+  };
+
+  window.runStudioGen = (orig => async kind => {
+    const selId = document.getElementById('stHeroSel')?.value;
+    const ch = (window.db?.characters || []).find(c => c.id == selId);
+    const savedMan = document.getElementById('manChar')?.value;
+    const savedCast = window.sceneCast;
+    if (ch) {
+      window.sceneCast = [{ name: ch.name }];
+    } else {
+      window.sceneCast = [];
+      if (document.getElementById('manChar')) document.getElementById('manChar').value = '';
+    }
+    try {
+      await orig(kind);
+    } finally {
+      window.sceneCast = savedCast;
+      if (document.getElementById('manChar') && savedMan !== undefined) document.getElementById('manChar').value = savedMan;
+    }
+  })(window.runStudioGen);
+})();
