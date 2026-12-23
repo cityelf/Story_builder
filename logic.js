@@ -8761,3 +8761,111 @@ window.openStudioTab = (orig => el => { if (orig) orig(el); window.refreshLiveSt
     }
   };
 })();
+
+(() => {
+  const cleanSelect = () => {
+    const iSel = document.getElementById('stImgModel');
+    if (!iSel) return;
+    const opts = Array.from(iSel.options).filter(o => !/kontext/i.test(o.value));
+    opts.sort((a, b) => (/seedream-v4\.5/i.test(a.value) ? -2 : /seedream/i.test(a.value) ? -1 : 0) - (/seedream-v4\.5/i.test(b.value) ? -2 : /seedream/i.test(b.value) ? -1 : 0));
+    const cur = iSel.value;
+    iSel.innerHTML = opts.map(o => o.outerHTML).join('');
+    if (opts.some(o => o.value === cur)) iSel.value = cur;
+    else if (opts.length) iSel.selectedIndex = 0;
+  };
+  cleanSelect();
+
+  const fileToUrl = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+  window._stPrmCache = window._stPrmCache || {};
+
+  window.runStudioGen = async (kind) => {
+    if (window._aiBusy) return;
+    const key = (document.getElementById('aiToken')?.value || localStorage.getItem('ai_token') || '').trim();
+    const raw = document.getElementById('stPrompt')?.value.trim();
+    if (!key || !raw) return alert('Проверьте ключ VseGPT и описание сцены');
+
+    const upF = document.getElementById('stRefFile')?.files?.[0];
+    const useB = document.getElementById('stUseBuildRef')?.checked;
+    const mAbs = document.getElementById('stMergeAbs')?.checked;
+    const box = document.getElementById('stResultBox');
+    const selCid = document.getElementById('stHeroSel')?.value;
+    const ch = (window.db?.characters || []).find(c => c.id == selCid);
+    const absTraits = (mAbs && ch) ? (ch.abs_prompt || ch.base || '') : '';
+    const sec = Number(document.getElementById('stVidSec')?.value || 5);
+
+    window.setBusyState?.(true);
+    try {
+      let refUrl = upF ? await fileToUrl(upF) : (useB && window.currentActiveRefs?.[0]?.file ? await window.getPrivImg(window.currentActiveRefs[0].file) : '');
+      const m = document.getElementById('stImgModel')?.value;
+      const supportsRef = kind === 'video' || /^img2img-/i.test(m || '');
+      const effectiveRef = supportsRef ? refUrl : '';
+
+      const cacheKey = `${kind}|${sec}|${selCid}|${mAbs}|${Boolean(effectiveRef)}|${raw}`;
+      let prm = window._stPrmCache[cacheKey];
+
+      if (!prm) {
+        setStatus('Подготовка художественного промта...', false);
+        const modeDir = kind === 'image'
+          ? 'FORMAT: Single frozen high-resolution fine-art photograph (still frame, lens, lighting, static pose).'
+          : `FORMAT: Continuous ${sec}-second cinematic video shot (smooth physical movement, breathing, subtle motion, camera glide).`;
+        const prep = [
+          'You are an expert fine-art cinema prompt writer.',
+          modeDir,
+          '1. SCENE PROMPT controls exact pose, camera angle, setting, lighting, and clothing/nudity.',
+          effectiveRef ? '2. REFERENCE IMAGE supplies ONLY skin tone, hair color/style, and facial likeness (if visible). Ignore reference pose/angle.' : '',
+          absTraits ? '3. ANGLE FILTER: Include ONLY permanent features visible in this camera angle (back moles, tan lines, intimate grooming if seen from behind; omit front-only traits so character does not turn around).' : '',
+          '4. SAFE ARTISTIC PHRASING: Never use explicit anatomical trigger words (clitoris, labia, vulva, vagina, penis). Describe sensual poses, bare skin, glistening moisture, inner thigh crease, and subtle hand placement in fine-art photography terms.',
+          'Return ONLY the final English prompt (600-1300 chars):\n' + raw,
+          absTraits ? '\nCHARACTER PROFILE:\n' + absTraits : ''
+        ].filter(Boolean).join('\n');
+        prm = (await window.callAI([{ role: 'user', content: prep }], true)).trim().slice(0, 1500);
+        window._stPrmCache[cacheKey] = prm;
+      }
+
+      if (kind === 'image') {
+        if (!m) throw new Error('Выберите модель фото');
+        const size = document.getElementById('stImgSize')?.value || '1024x1024';
+        setStatus(`Генерация фото строго в ${m}...`, false);
+        const payload = { model: m, prompt: prm, n: 1, size, response_format: 'b64_json' };
+        if (effectiveRef) payload.image_url = effectiveRef;
+
+        const r = await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL2ltYWdlcy9nZW5lcmF0aW9ucw=='), {
+          method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const d = await r.json();
+        window.checkBalance();
+        if (!r.ok || d.error) throw new Error(d.error?.message || d.detail || d.message || JSON.stringify(d));
+        const it = d.data?.[0];
+        const imgSrc = it?.b64_json ? 'data:image/jpeg;base64,' + it.b64_json : (it?.url || '');
+        if (!imgSrc) throw new Error('Пустой ответ модели');
+
+        box.innerHTML = `<div class="card" style="border-color:#2e7d32;"><b>✅ Фото готово (${m})</b><img src="${imgSrc}" style="width:100%;border-radius:6px;margin:8px 0;display:block;"><a href="${imgSrc}" download="Studio_${Date.now()}.jpg" style="display:block;padding:12px;background:#F4C2C2;color:#2A1A1F;text-align:center;border-radius:6px;font-weight:bold;text-decoration:none;">📥 Скачать на устройство</a></div>`;
+        setStatus(`Фото готово (${m})!`, false);
+      } else {
+        const vm = document.getElementById('stVidModel')?.value;
+        if (!vm) throw new Error('Выберите видео-модель');
+        setStatus(`Генерация видео ${sec}с в ${vm}...`, false);
+        const payload = { model: vm, prompt: prm, n: 1, duration: sec };
+        if (refUrl) payload.image_url = refUrl;
+        const r = await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL2ltYWdlcy9nZW5lcmF0aW9ucw=='), {
+          method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const d = await r.json();
+        window.checkBalance();
+        if (!r.ok || d.error) throw new Error(d.error?.message || d.detail || d.message || JSON.stringify(d));
+        const it = d.data?.[0] || d;
+        const vUrl = it?.url || it?.video_url || (it?.b64_json ? 'data:video/mp4;base64,' + it.b64_json : '');
+        box.innerHTML = vUrl
+          ? `<div class="card" style="border-color:#2e7d32;"><b>✅ Видео готово (${vm}, ${sec}с)</b><video src="${vUrl}" controls playsinline style="width:100%;border-radius:6px;margin:8px 0;"></video><a href="${vUrl}" download="Studio_${Date.now()}.mp4" style="display:block;padding:12px;background:#F4C2C2;color:#2A1A1F;text-align:center;border-radius:6px;font-weight:bold;text-decoration:none;">📥 Скачать видео на устройство</a></div>`
+          : `<div class="card" style="border-color:#1976d2;"><b>Ответ видео-шлюза (${vm}):</b><br><small style="white-space:pre-wrap;">${JSON.stringify(d)}</small></div>`;
+        setStatus(vUrl ? 'Видео готово!' : 'Ответ видео-шлюза получен', false);
+      }
+    } catch (e) {
+      if (!window._stopRequested) setStatus('Ошибка: ' + e.message, true);
+    } finally {
+      window.setBusyState?.(false);
+    }
+  };
+})();
