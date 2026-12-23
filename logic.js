@@ -8518,3 +8518,34 @@ window.openStudioTab = (orig => el => { if (orig) orig(el); window.refreshLiveSt
   };
   window.refreshLiveStudioLists();
 })();
+
+(() => {
+  window.refreshLiveStudioLists = async () => {
+    const iSel = document.getElementById('stImgModel'), vSel = document.getElementById('stVidModel');
+    if (!iSel || !vSel) return;
+    try {
+      const k = (document.getElementById('aiToken')?.value || localStorage.getItem('ai_token') || '').trim();
+      const d = await (await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL21vZGVscw=='), { headers: k ? { Authorization: 'Bearer ' + k } : {} })).json();
+      const all = d?.data || [];
+
+      const imgs = all.filter(x => /^(img2img-|img-)/i.test(x.id) && !/google|dall|imagen|gemini|nano|banana|free|test|mini|ultra/i.test(x.id));
+      const rkI = id => /seedream-v4\.5-edit|kontext-pro-edit|seedream-v4-edit/i.test(id) ? 0 : /seedream|flux|grok|qwen/i.test(id) ? 1 : 2;
+      imgs.sort((a, b) => rkI(a.id) - rkI(b.id));
+      const topI = imgs.slice(0, 8);
+      if (topI.length) {
+        window._stImgList = topI.map(x => x.id);
+        iSel.innerHTML = topI.map(x => `<option value="${x.id}">${x.id}</option>`).join('');
+      }
+
+      const vids = all.filter(x => /^(txt2vid-|img2vid-)/i.test(x.id) && !/kling|sora|veo|runway|free|test/i.test(x.id));
+      const rkV = id => /wan|hunyuan/i.test(id) ? 0 : /seedance|hailuo|minimax/i.test(id) ? 1 : 2;
+      vids.sort((a, b) => rkV(a.id) - rkV(b.id));
+      const topV = vids.slice(0, 10);
+      vSel.innerHTML = topV.length
+        ? topV.map(x => `<option value="${x.id}">${x.id}</option>`).join('')
+        : '<option value="">-- В VseGPT сейчас нет видео-моделей без Kling --</option>';
+      window.updStudioVidPrice?.();
+    } catch (e) {}
+  };
+  window.refreshLiveStudioLists();
+})();
