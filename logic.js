@@ -8071,3 +8071,38 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     finally { window.setBusyState?.(false); }
   };
 })();
+
+(() => {
+  const vSel = document.getElementById('stVidModel');
+  if (vSel && vSel.parentElement) vSel.parentElement.remove();
+
+  const curModels = [
+    { id: 'img2img-flux/flux-3.1-fast-edit-multi', p: '4.5 руб. (реф + промт, 0 ценз)' },
+    { id: 'img2img-flux/flux-3.1-edit-multi', p: '9.0 руб. (макс. качество, 0 ценз)' },
+    { id: 'img-flux/flux-dev', p: '3.5 руб. (0 ценз)' },
+    { id: 'img-sdxl/sdxl-lightning', p: '1.5 руб. (быстро, 0 ценз)' },
+    { id: 'img-grok/grok-2-image', p: '7.0 руб. (мин. ценз)' }
+  ];
+
+  window.loadStudioModels = async () => {
+    const iSel = document.getElementById('stImgModel');
+    if (!iSel) return;
+    let list = [...curModels];
+    try {
+      const k = (document.getElementById('aiToken')?.value || localStorage.getItem('ai_token') || '').trim();
+      const d = await (await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL21vZGVscw=='), { headers: k ? { Authorization: 'Bearer ' + k } : {} })).json();
+      (d?.data || []).forEach(x => {
+        if (/^(img2img-|img-).*(seedream|qwen)/i.test(x.id) && !list.some(m => m.id === x.id)) {
+          const pr = Number(x.pricing?.image || x.pricing?.completion || 0);
+          list.push({ id: x.id, p: pr ? `${pr} руб.` : 'по тарифу' });
+        }
+      });
+    } catch (e) {}
+    window._stImgList = list.map(x => x.id);
+    const saved = localStorage.getItem('st_img_model');
+    iSel.innerHTML = list.map(x => `<option value="${x.id}">${x.id} — ${x.p}</option>`).join('');
+    if (saved && list.some(x => x.id === saved)) iSel.value = saved;
+    iSel.onchange = () => localStorage.setItem('st_img_model', iSel.value);
+  };
+  window.loadStudioModels();
+})();
