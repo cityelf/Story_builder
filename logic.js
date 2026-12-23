@@ -7921,3 +7921,76 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
     }
   };
 })();
+
+(() => {
+  ['imgGenAgentBox', 'studioPanel'].forEach(id => document.getElementById(id)?.remove());
+  const tabs = document.querySelector('.tabs'), cfg = document.getElementById('cfg');
+  if (!tabs || !cfg) return;
+  if (!document.getElementById('tabStudio')) tabs.insertAdjacentHTML('beforeend', `<div class="tab" id="tabStudio" onclick="openStudioTab(this)">Студия</div>`);
+
+  cfg.insertAdjacentHTML('afterend', `
+    <div id="studioPanel" class="panel">
+      <div class="card" style="border-color:#d81b60;">
+        <div style="font-weight:bold;color:#f48fb1;margin-bottom:8px;">🔞 Студия (Фото + Видео)</div>
+        <textarea id="stPrompt" rows="4" placeholder="Поза, ракурс, окружение, одежда (или подтяните из Сборки)..."></textarea>
+        <button type="button" onclick="syncPromptToStudio()" style="padding:7px;font-size:12px;margin-bottom:8px;">🔄 Подтянуть из «Сборки»</button>
+        <input type="file" id="stRefFile" accept="image/*" onchange="onStudioRefPicked(this)" style="display:none;">
+        <div style="display:flex;gap:6px;margin-bottom:6px;">
+          <button type="button" onclick="document.getElementById('stRefFile').click()" style="flex:1;margin:0;padding:9px;font-size:13px;">📷 Загрузить фото-референс</button>
+          <button type="button" onclick="clearStudioRef()" style="width:auto;margin:0;padding:9px 12px;background:#444 !important;color:#fff !important;">✕</button>
+        </div>
+        <div id="stRefPreviewBox" style="margin-bottom:6px;"></div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-bottom:4px;color:#ccc;"><input type="checkbox" id="stUseBuildRef" checked style="width:auto;margin:0;"> Брать фото героя из «Сборки», если своё не выбрано</label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-bottom:8px;color:#f8bbd0;"><input type="checkbox" id="stMergeAbs" checked style="width:auto;margin:0;"> Добавить видимые в ракурсе черты (родинки, загар, стрижка)</label>
+        <select id="stImgModel"></select>
+        <select id="stImgSize"><option value="1024x1024">1:1 Квадрат</option><option value="1280x720">16:9 Горизонт</option><option value="720x1280">9:16 Вертикаль</option></select>
+        <button type="button" onclick="runStudioGen('image')" style="font-weight:bold;margin-bottom:10px;">🖼️ Сгенерировать ФОТО</button>
+        <div style="border-top:1px solid #333;padding-top:8px;">
+          <select id="stVidModel"></select>
+          <div style="display:flex;gap:6px;margin-bottom:8px;align-items:center;">
+            <select id="stVidSec" onchange="updStudioVidPrice()" style="flex:1;margin:0;"><option value="5">5 сек</option><option value="10">10 сек</option></select>
+            <span id="stVidEst" style="font-size:12px;color:#ffb74d;font-weight:bold;">~? руб.</span>
+          </div>
+          <button type="button" onclick="runStudioGen('video')" style="font-weight:bold;">🎬 Сгенерировать ВИДЕО</button>
+        </div>
+      </div>
+      <div id="stResultBox"></div>
+    </div>`);
+
+  window.onStudioRefPicked = inp => {
+    const f = inp.files?.[0], box = document.getElementById('stRefPreviewBox');
+    if (box) box.innerHTML = f ? `<div style="display:flex;align-items:center;gap:8px;background:#1a1a1a;padding:5px;border-radius:6px;"><img src="${URL.createObjectURL(f)}" style="width:46px;height:46px;object-fit:cover;border-radius:4px;"><small style="color:#90caf9;">${f.name}</small></div>` : '';
+  };
+  window.clearStudioRef = () => { document.getElementById('stRefFile').value = ''; document.getElementById('stRefPreviewBox').innerHTML = ''; };
+  window.syncPromptToStudio = () => { const p = (window.lastEnPrompt || document.getElementById('outPrompt')?.value || '').trim(); if (p) document.getElementById('stPrompt').value = p; };
+  window.openStudioTab = el => { if (typeof showTab === 'function') showTab('studioPanel', el); window.syncPromptToStudio(); };
+  window.updStudioVidPrice = () => {
+    const s = document.getElementById('stVidModel'), sec = Number(document.getElementById('stVidSec')?.value || 5), b = Number(s?.options[s.selectedIndex]?.dataset?.price || 0);
+    document.getElementById('stVidEst').textContent = b > 0 ? `~${(b * (sec / 5)).toFixed(1)} руб.` : 'по тарифу';
+  };
+
+  window.loadStudioModels = async () => {
+    const iSel = document.getElementById('stImgModel'), vSel = document.getElementById('stVidModel');
+    const defI = [{ id: 'img2img-flux/flux-3.1-fast-edit-multi', p: 4.5 }, { id: 'img2img-flux/flux-3.1-edit-multi', p: 9 }, { id: 'img-flux/flux-dev', p: 3.5 }, { id: 'img-sdxl/sdxl-lightning', p: 1.5 }, { id: 'img-grok/grok-2-image', p: 7 }];
+    const defV = [{ id: 'vid-kling/kling-v1-6', p: 35 }, { id: 'vid-minimax/video-01', p: 45 }];
+    try {
+      const k = (document.getElementById('aiToken')?.value || localStorage.getItem('ai_token') || '').trim();
+      const d = await (await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL21vZGVscw=='), { headers: k ? { Authorization: 'Bearer ' + k } : {} })).json();
+      const all = d?.data || [];
+      const imgs = all.filter(x => /^(img2img-|img-|image|flux|seedream|qwen.*image|sdxl|grok.*image)/i.test(x.id) && !/free|test|mini|dall|imagen|gemini/i.test(x.id)).map(x => ({ id: x.id, p: Number(x.pricing?.image || x.pricing?.completion || 0) }));
+      const rk = id => /edit-multi|flux-dev|sdxl/i.test(id) ? 0 : /seedream|qwen|grok/i.test(id) ? 1 : 2;
+      const mI = [...defI]; imgs.forEach(it => { if (!mI.some(m => m.id === it.id)) mI.push(it); }); mI.sort((a, b) => rk(a.id) - rk(b.id));
+      window._stImgList = mI.map(x => x.id);
+      iSel.innerHTML = mI.map(x => `<option value="${x.id}">${x.id}${x.p ? ` [~${x.p}р]` : ''}</option>`).join('');
+      const vids = all.filter(x => /^(vid-|video|kling|runway|luma|minimax|pika|wan|hunyuan)/i.test(x.id)).map(x => ({ id: x.id, p: Number(x.pricing?.video || x.pricing?.completion || 0) }));
+      const fV = vids.length ? vids : defV;
+      vSel.innerHTML = fV.map(x => `<option value="${x.id}" data-price="${x.p}">${x.id}${x.p ? ` [~${x.p}р/5с]` : ''}</option>`).join('');
+    } catch (e) {
+      window._stImgList = defI.map(x => x.id);
+      iSel.innerHTML = defI.map(x => `<option value="${x.id}">${x.id} [~${x.p}р]</option>`).join('');
+      vSel.innerHTML = defV.map(x => `<option value="${x.id}" data-price="${x.p}">${x.id} [~${x.p}р/5с]</option>`).join('');
+    }
+    vSel.onchange = window.updStudioVidPrice; window.updStudioVidPrice();
+  };
+  window.loadStudioModels();
+})();
