@@ -8106,3 +8106,96 @@ Output ONLY a raw JSON object starting with { and ending with }. No intro text, 
   };
   window.loadStudioModels();
 })();
+
+(() => {
+  const card = document.querySelector('#studioPanel .card');
+  if (!card) return;
+  document.getElementById('stVidBlock')?.remove();
+
+  card.insertAdjacentHTML('beforeend', `
+    <div id="stVidBlock" style="border-top:1px solid #333;padding-top:10px;margin-top:6px;">
+      <span class="lbl">4. Генерация ВИДЕО (модели vid-* с мин. цензурой):</span>
+      <select id="stVidModel"></select>
+      <button type="button" onclick="runStudioVideo()" style="font-weight:bold;">🎬 Сгенерировать ВИДЕО (по фото/промту)</button>
+    </div>`);
+
+  window.loadStudioVideoModels = async () => {
+    const vSel = document.getElementById('stVidModel');
+    if (!vSel) return;
+    const defV = [
+      { id: 'vid-wan/wan-2.1-i2v-480p', p: 'открытые веса, 0 ценз' },
+      { id: 'vid-hunyuan/hunyuan-video', p: 'открытые веса, 0 ценз' },
+      { id: 'vid-kling/kling-v1-6-standard', p: 'стандарт' }
+    ];
+    try {
+      const k = (document.getElementById('aiToken')?.value || localStorage.getItem('ai_token') || '').trim();
+      const d = await (await fetch(atob('aHR0cHM6Ly9hcGkudnNlZ3B0LnJ1L3YxL21vZGVscw=='), { headers: k ? { Authorization: 'Bearer ' + k } : {} })).json();
+      const vids = (d?.data || []).filter(x => /^vid-/i.test(x.id)).map(x => {
+        const pr = Number(x.pricing?.completion || x.pricing?.image || 0);
+        return { id: x.id, p: pr ? `~${pr} руб.` : 'по тарифу' };
+      });
+      const rk = id => /wan|hunyuan/i.test(id) ? 0 : /minimax|hailuo|luma/i.test(id) ? 1 : 2;
+      const list = (vids.length ? vids : defV).sort((a, b) => rk(a.id) - rk(b.id));
+      vSel.innerHTML = list.map(x => `<option value="${x.id}">${x.id} — ${x.p}</option>`).join('');
+      const sv = localStorage.getItem('st_vid_model');
+      if (sv && list.some(x => x.id === sv)) vSel.value = sv;
+      vSel.onchange = () => localStorage.setItem('st_vid_model', vSel.value);
+    } catch (e) {
+      vSel.innerHTML = defV.map(x => `<option value="${x.id}">${x.id} — ${x.p}</option>`).join('');
+    }
+  };
+  window.loadStudioVideoModels();
+
+  const fileToUrl = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+
+  window.runStudioVideo = async () => {
+    if (window._aiBusy) return;
+    const key = (document.getElementById('aiToken')?.value || localStorage.getItem('ai_token') || '').trim();
+    const raw = document.getElementById('stPrompt')?.value.trim();
+    const vm = document.getElementById('stVidModel')?.value;
+    if (!key || !raw || !vm) return alert('Проверьте ключ VseGPT, модель и промт');
+
+    const upF = document.getElementById('stRefFile')?.files?.[0];
+    const useB = document.getElementById('stUseBuildRef')?.checked;
+    const box = document.getElementById('stResultBox');
+
+    window.setBusyState?.(true);
+    try {
+      let ref = upF ? await fileToUrl(upF) : (useB && window.currentActiveRefs?.[0]?.file ? await window.getPrivImg(window.currentActiveRefs[0].file) : '');
+      setStatus('Адаптация промта для видео...', false);
+      const prep = 'Convert into ONE concise English video generation prompt (400-900 chars) describing smooth motion, camera movement, lighting, and exact character appearance/pose. Remove [TAGS]. Return ONLY prompt:\n' + raw;
+      const prm = (await window.callAI([{ role: 'user', content: prep }], true)).trim().slice(0, 1000);
+
+      setStatus(`Генерация видео в ${vm} (ожидайте 1–3 мин)...`, false);
+      const content = ref ? [{ type: 'text', text: prm }, { type: 'image_url', image_url: { url: ref } }] : prm;
+      const r = await fetch(AI_URL, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: vm, messages: [{ role: 'user', content }] })
+      });
+      const d = await r.json();
+      window.checkBalance();
+      if (!r.ok || d.error) throw new Error(d.error?.message || 'HTTP ' + r.status);
+
+      const reply = String(d.choices?.[0]?.message?.content || '');
+      const urlMatch = reply.match(/https?:\/\/[^\s"'<>)]+\.(?:mp4|webm|mov)(?:\?[^\s"'<>)]*)?/i) || reply.match(/https?:\/\/[^\s"'<>)]+/i);
+      const vUrl = urlMatch ? urlMatch[0] : '';
+
+      if (vUrl) {
+        box.innerHTML = `<div class="card" style="border-color:#2e7d32;">
+          <b>✅ Видео готово (${vm})</b>
+          <video src="${vUrl}" controls playsinline style="width:100%;border-radius:6px;margin:8px 0;"></video>
+          <a href="${vUrl}" download="Studio_${Date.now()}.mp4" style="display:block;padding:12px;background:#F4C2C2;color:#2A1A1F;text-align:center;border-radius:6px;font-weight:bold;text-decoration:none;">📥 Скачать видео на устройство</a>
+        </div>`;
+        setStatus('Видео готово! Нажмите «Скачать видео на устройство».', false);
+      } else {
+        box.innerHTML = `<div class="card" style="border-color:#1976d2;"><b>Ответ модели (${vm}):</b><br><small style="white-space:pre-wrap;">${reply}</small></div>`;
+        setStatus('Ответ получен (проверьте карточку результата)', false);
+      }
+    } catch (e) {
+      if (!window._stopRequested) setStatus('Ошибка видео: ' + e.message, true);
+    } finally {
+      window.setBusyState?.(false);
+    }
+  };
+})();
